@@ -409,15 +409,15 @@ static int clean_init(void)
         t->p[P_VOICE] = V_POLY;
         t->p[P_ATK] = 100;
         fm1_ms += 1000;
-        layer_knob(2, 1);
+        layer_knob(3, 1);
         d = &TP[P_ATK];
         ok = t->p[P_VOICE] == V_MONO && t->p[P_ATK] <= d->min + (d->max - d->min) / 16 && dc.ok && dc.b;
         d = &TP[P_REL];
         ok &= t->p[P_REL] <= d->min + (d->max - d->min) * 4 / 16;
         fm1_ms += 1000;
-        layer_knob(2, -1);                               /* the sound before */
+        layer_knob(3, -1);                               /* the sound before */
         ok &= t->p[P_VOICE] == V_POLY && t->p[P_ATK] == 100 && !dc.b;
-        bad += check("  DESIGN: STYLE BASS rolled: MONO, ATTACK and RELEASE in its ranges; KNOB 3 left: the sound before", ok);
+        bad += check("  DESIGN: STYLE BASS rolled: MONO, ATTACK and RELEASE in its ranges; KNOB 4 left: the sound before", ok);
         btn_up(B_EDIT); frame();
     }
     return bad;

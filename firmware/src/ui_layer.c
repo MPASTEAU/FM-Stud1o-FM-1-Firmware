@@ -15,8 +15,8 @@
  *   SCL  SET   any key: its note name is ROOT; KNOB 1..4 ROOT SCL CHRD VOIC (LY_SCL: the SCL page's first two,
  *              the CHORD page's two; QNT TRN stay on SCL); the LEDs show the root lit and the scale's notes breathing
  *   EDIT SET   (Dah) DESIGN: the keys play (the selected track, as without the layer: not the layer's), OCT± tapped
- *              the octave, OCT- held INIT, OCT+ held CLEAN INIT (their dialogs); KNOB 1 ENG, 2 STYLE, 3 DICE, 4 its
- *              dose (dc_knob below); the panel the STYLEs and the sound. (Up to 1.6: the white keys the engines, INIT,
+ *              the octave, OCT- held INIT, OCT+ held CLEAN INIT (their dialogs); KNOB 1 ENG, 2 STYLE, 3 the DICE's
+ *              dose, 4 DICE (dc_knob below); the panel the STYLEs and the sound. (Up to 1.6: the white keys the engines, INIT,
  *              CLEAN, the black keys an engine's quick actions, EQA below, none now reached)
  *   SEQ  SET   (1.2, on every page; up to 1.1.5 SEQ held opened SONG) (Dah) the selected track's QUANTIZE and CLEAR
  *              ALL (ui_tools.c): the PRESETS knob the QUANTIZE amount, OCT+ APPLY; F3 CLEAR ALL (its dialog); KNOB 1..4
@@ -353,9 +353,9 @@ static void edit_load(uint32_t e, int32_t step)
     }
 }
 
-/* (Dah) DESIGN (EDIT's layer): the keys play, KNOB 1 the engine, 2 the STYLE, 3 DICE, 4 its dose; OCT- held INIT, OCT+
- * held CLEAN INIT (layer_oct). DICE (KNOB 3: turned right a roll, at most one each DC_MS; left the sound before it,
- * right again the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 4 the dose:
+/* (Dah) DESIGN (EDIT's layer): the keys play, KNOB 1 the engine, 2 the STYLE, 3 DICE's dose, 4 DICE; OCT- held INIT, OCT+
+ * held CLEAN INIT (layer_oct). DICE (KNOB 4: turned right a roll, at most one each DC_MS; left the sound before it,
+ * right again the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 3 the dose:
  * SMALL (+-15 % of a value's range), MID (+-40 %), WILD (anywhere in its safe range; a list value, as an LFO's wave,
  * changes too: MID one in three, WILD one in two). Safe: never LEVEL PAN TUNE, pitch, octave, a note, a sample's
  * source (SET, SRC) or a dB; the rolls stay under caps (a long ATTACK, a closed filter, much DIST, deep LFOs, a lot
@@ -818,7 +818,7 @@ static void layer_knob(uint32_t k, int32_t s)
             edit_load(eng_step(TSEL->eng_req, s), 0);
         else if (k == 1u)
             dc.style = (uint8_t)clamp((int32_t)dc.style + (s > 0 ? 1 : -1), 0, DC_NSTYLE - 1);   /* (Dah) the STYLE */
-        else if (k == 2u)
+        else if (k == 3u)
             dc_knob(s);                                 /* (Dah) DICE */
         else
             dc.dose = (uint8_t)clamp((int32_t)dc.dose + (s > 0 ? 1 : -1), 0, 2);   /* .. its dose */
@@ -1342,10 +1342,10 @@ static void layer_cards(uint32_t l)
         draw_column(1, "STYLE", DC_STYLE[dc.style % DC_NSTYLE], "", VAL(1u), dc.style * 1000 / (DC_NSTYLE - 1), ICON_NONE);
         {   /* (Dah) DICE: the roll sounding (NEW), the one before it (OLD), none yet (ROLL) */
             uint32_t on = dc.ok && dc.eng == TSEL->eng_req % NENGINES;
-            draw_column(2, "DICE", on ? (dc.b ? "NEW" : "OLD") : "ROLL", "", on ? VAL(2u) : T_DIM, on ? (int32_t)dc.b * 1000 : 0,
+            draw_column(3, "DICE", on ? (dc.b ? "NEW" : "OLD") : "ROLL", "", on ? VAL(3u) : T_DIM, on ? (int32_t)dc.b * 1000 : 0,
                         ICON_PROB);
         }
-        draw_column(3, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(3u), dc.dose * 500, ICON_NONE);
+        draw_column(2, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(2u), dc.dose * 500, ICON_NONE);
     } else if (l == LAYER_SCL) {                        /* the page's four (LY_SCL) */
         uint8_t h = ui.home, pg = ui.page;
         ui.home = 0;
