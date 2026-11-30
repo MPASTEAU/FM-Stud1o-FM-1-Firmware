@@ -240,6 +240,7 @@ static void dl_fill(uint32_t tr, uint8_t *p)
             for (i = 0; i < DL_NF; i++)
                 p[dl_byte(k, i)] = DL_DEF[i];
         memcpy(p + DL_NAME, DL_SIG, sizeof DL_SIG);
+        p[DH_AT] = 0;                                   /* (Dah: HUMAN OFF) */
     }
     if (!ds_on(tr)) {
         for (k = 0; k < DS_NSET; k++)
@@ -258,6 +259,30 @@ static void dl_set(uint32_t tr, uint32_t l, uint32_t f, uint32_t v)
     memcpy(p, fm6_patch[tr], FP_SIZE + 1u);
     dl_fill(tr, p);
     p[dl_byte(l, f)] = (uint8_t)(v > DL_MAX[f] ? DL_MAX[f] : v);
+    fm6_set_patch(tr, p);
+}
+
+/* (Dah) .. HUMAN = v (0..7). Main loop */
+static void dh_set(uint32_t tr, uint32_t v)
+{
+    uint8_t p[FP_SIZE + 1u];
+    tr %= NTRK;
+    memcpy(p, fm6_patch[tr], FP_SIZE + 1u);
+    dl_fill(tr, p);
+    p[DH_AT] = (uint8_t)(v > 7u ? 7u : v);
+    fm6_set_patch(tr, p);
+}
+/* (Dah) .. every lane's six fields from b (DV_NLANE x DL_NF, as dl_get gives them). Main loop */
+static void dl_set_all(uint32_t tr, const uint8_t *b)
+{
+    uint8_t p[FP_SIZE + 1u];
+    uint32_t l, f;
+    tr %= NTRK;
+    memcpy(p, fm6_patch[tr], FP_SIZE + 1u);
+    dl_fill(tr, p);
+    for (l = 0; l < DV_NLANE; l++)
+        for (f = 0; f < DL_NF; f++)
+            p[dl_byte(l, f)] = (uint8_t)(b[l * DL_NF + f] > DL_MAX[f] ? DL_MAX[f] : b[l * DL_NF + f]);
     fm6_set_patch(tr, p);
 }
 

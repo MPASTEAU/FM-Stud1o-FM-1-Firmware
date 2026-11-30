@@ -404,6 +404,14 @@ static int clean_init(void)
         press(B_OCTUP);
         ok &= song.octave == o0 + 1 && layer_open() == LAYER_EDIT;
         bad += check("  DESIGN: a key plays (a gate), OCT+ tapped there moves the octave", ok);
+        {   /* (the bug: a key let go while EDIT is held picked an engine) */
+            uint32_t e0 = TSEL->eng_req, k2;
+            for (k2 = 0; k2 < 6u; k2++) {
+                key_down(white(k2)); frame();
+                key_up(white(k2)); frame();
+            }
+            bad += check("  DESIGN: keys played and let go there leave the engine as it is", TSEL->eng_req == e0);
+        }
         dc.style = 3;                                    /* BASS */
         dc.dose = 2;
         t->p[P_VOICE] = V_POLY;
@@ -419,6 +427,37 @@ static int clean_init(void)
         ok &= t->p[P_VOICE] == V_POLY && t->p[P_ATK] == 100 && !dc.b;
         bad += check("  DESIGN: STYLE BASS rolled: MONO, ATTACK and RELEASE in its ranges; KNOB 4 left: the sound before", ok);
         btn_up(B_EDIT); frame();
+        {   /* DRUM: DICE rolls the lanes (each a VOICE of its kind), left the lanes before; KNOB 3 HUMAN, kept in the patch */
+            uint32_t tr = song.sel, l, kind = 1, chg = 0, before[DV_NLANE];
+            ui_power_on();
+            song.playing = 0;
+            set_engine(ENGI_DRUM);
+            go_home(); frame();
+            btn_down(B_EDIT); frames(700);
+            for (l = 0; l < DV_NLANE; l++)
+                before[l] = dl_get(tr, l, DL_VOICE) * 100u + dl_get(tr, l, DL_TUNE);
+            dc.style = 0;
+            fm1_ms += 1000;
+            layer_knob(3, 1);
+            for (l = 0; l < DV_NLANE; l++) {
+                uint32_t v = dl_get(tr, l, DL_VOICE), r;
+                chg += before[l] != v * 100u + dl_get(tr, l, DL_TUNE);
+                if (v && dl_syn(v) < 0) {
+                    r = dl_role(v);
+                    kind &= (r < DVT_COUNT ? DV_TYPE_LANE[r] : r & 7u) == l;
+                }
+            }
+            fm1_ms += 1000;
+            layer_knob(3, -1);
+            ok = chg >= 4u && kind && dc.b == 0u && dl_get(tr, 0, DL_VOICE) * 100u + dl_get(tr, 0, DL_TUNE) == before[0];
+            bad += check("  DESIGN on DRUM: DICE rolls the lanes, each a voice of its own kind; left: the lanes before", ok);
+            layer_knob(2, 1); layer_knob(2, 1); layer_knob(2, 1);
+            ok = dh_get(tr) == 3u;
+            layer_knob(2, -1); layer_knob(2, -1); layer_knob(2, -1); layer_knob(2, -1);
+            ok &= dh_get(tr) == 0u;
+            bad += check("  DESIGN on DRUM: KNOB 3 HUMAN 0..7 in the track's patch", ok);
+            btn_up(B_EDIT); frame();
+        }
     }
     return bad;
 }

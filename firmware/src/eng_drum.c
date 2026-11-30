@@ -190,6 +190,10 @@ static const uint8_t DS_AT[DS_NSET][DS_NF] = {
     {100, 103, 130, 140, 102, 97, 101, 131, 98, 132, 95, 133, 99, 96, 137, 104, 138},
 };
 #define DS_MARK_AT 139u                  /* (FP_LPMD = 83, FP_OP x 5 + FP_AMS = 2: the sets are in) */
+/* (Dah) HUMAN (the DESIGN layer's KNOB 3 on a DRUM track, ui_layer.c): 0 OFF .. 7, each hit a little its own (its
+ * pitch +-6 cents, its decay and tone +-2, its velocity +-3 a step), in op 5's RS (0..7, the init voice's 0; dl_fill
+ * clears it with the lanes) */
+#define DH_AT 118u
 #define DS_MARK2_AT 119u
 #define DS_MARK 83u
 #define DS_MARK2 2u
@@ -205,6 +209,14 @@ static int dl_on(uint32_t tr) { return !memcmp(fm6_patch[tr % NTRK] + DL_NAME, D
 static uint32_t dl_get(uint32_t tr, uint32_t l, uint32_t f)
 {
     return dl_on(tr) ? fm6_patch[tr % NTRK][dl_byte(l, f)] : DL_DEF[f];
+}
+static uint32_t dh_get(uint32_t tr) { return dl_on(tr) ? fm6_patch[tr % NTRK][DH_AT] & 7u : 0u; }
+static uint32_t dh_hash(uint32_t age, uint32_t lane)    /* a hit's own bits (its voice's age: the same all its life) */
+{
+    uint32_t x = (age + 1u) * 2654435761u ^ lane * 40503u;
+    x ^= x >> 15;
+    x *= 2246822519u;
+    return x ^ (x >> 13);
 }
 /* DECAY TONE SNAP: the knob offset (-64..+63) of value v */
 static int32_t dl_off(uint32_t v) { return ((int32_t)v - 50) * 64 / 50; }
@@ -374,6 +386,12 @@ static void drum_note_on(track_t *t, voice_t *v)
         L->slot = (uint8_t)dl_syn_of((uint32_t)(t - trk), lane);
         L->pg = (uint8_t)(fm6_pgen[(uint32_t)(t - trk) % NTRK] + 1u);
     }
+    {   /* (Dah) HUMAN: this hit's velocity a little apart (its pitch, decay, tone: drum_render, dh_jit) */
+        int32_t s = (int32_t)dh_get((uint32_t)(t - trk));
+        if (s)
+            v->vel = (uint8_t)clamp((int32_t)v->vel + (int32_t)((dh_hash(v->age, lane) >> 17) & 63u) % (6 * s + 1) - 3 * s,
+                                    1, 127);
+    }
     L->owner = (uint8_t)(i + 1u);                        /* (its last voice, if another, ends: drum_amp) */
     v->s[0] = (int32_t)lane;
     v->env_out = v->vel * 258;                           /* the hit starts at its level (no ramp from 0) */
@@ -438,10 +456,17 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         int32_t dt = on ? dl_off(fm6_patch[tr][dl_byte(l, DL_TONE)]) : 0;
         int32_t ds = on ? dl_off(fm6_patch[tr][dl_byte(l, DL_SNAP)]) : 0;
         int32_t st = on ? ((int32_t)fm6_patch[tr][dl_byte(l, DL_TUNE)] - DL_DEF[DL_TUNE]) * 16 : 0;
-        k.decay = (uint8_t)clamp(k.decay + p[P_E3] - 64 + dd, 0, 127);
-        k.tone = (uint8_t)clamp(k.tone + p[P_E2] - 64 + dt, 0, 127);
+        int32_t h = on ? (int32_t)(fm6_patch[tr][DH_AT] & 7u) : 0, jt = 0, jd = 0, jn = 0;
+        if (h) {                                         /* (Dah) HUMAN: this hit's own TUNE DECAY TONE */
+            uint32_t x = dh_hash(v->age, l);
+            jt = (int32_t)(x & 31u) % (2 * h + 1) - h;
+            jd = (int32_t)((x >> 5) & 63u) % (4 * h + 1) - 2 * h;
+            jn = (int32_t)((x >> 11) & 63u) % (4 * h + 1) - 2 * h;
+        }
+        k.decay = (uint8_t)clamp(k.decay + p[P_E3] - 64 + dd + jd, 0, 127);
+        k.tone = (uint8_t)clamp(k.tone + p[P_E2] - 64 + dt + jn, 0, 127);
         k.extra = (uint8_t)clamp(k.extra + p[P_E4] - 64 + ds, 0, 127);
-        k.tune = (int16_t)(L->st * 16 + (p[P_E1] - 64) * 3 + st);   /* +-12 semitones, the lane's +-24 */
+        k.tune = (int16_t)(L->st * 16 + (p[P_E1] - 64) * 3 + st + jt);   /* +-12 semitones, the lane's +-24 */
     }
     k.accent = (uint8_t)clamp(acc >> 9, 0, 127);         /* (Q16 -> 0..127) */
     if (r == DVT_SYNTH) {                                /* SYNTH: its layer set, read when the patch was written */

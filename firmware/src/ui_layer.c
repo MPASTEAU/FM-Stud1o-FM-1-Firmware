@@ -384,6 +384,8 @@ static const uint8_t DC_SV[DC_NSTYLE] = {0xFF, V_POLY, V_POLY, V_MONO, V_MONO, V
 static const char *const DC_DOSE[3] = {"SMALL", "MID", "WILD"};
 #define DC_MS 150u
 static struct { int16_t v[DC_N]; uint8_t eng, ok, b, dose, style; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll) */
+#define DD_NSTYLE 5                                    /* (DRUM's STYLEs: dd_roll below) */
+static uint32_t dc_nstyle(void) { return TSEL->eng_req % NENGINES == ENGI_DRUM ? DD_NSTYLE : DC_NSTYLE; }
 static uint32_t dc_rand(void)
 {
     uint32_t x = dc.rnd ? dc.rnd : fm1_ms * 2654435761u | 1u;
@@ -399,8 +401,61 @@ static void dc_hear(void)                               /* stopped: the sound he
         pv_req = (uint8_t)(song.sel + 1u);
 }
 static uint32_t dc_id(uint32_t i) { return i < sizeof DC_COM ? DC_COM[i] : P_E0 + i - sizeof DC_COM; }
+/* (Dah) DICE on a DRUM track: its lanes designed (eng_drum.c dl_*: EDIT > DESIGN / DESIGN 2), each its own: a VOICE
+ * of its kind (a kick stays a kick: the kit's own, one of Felucca's drums, a model kit's piece, or now and then a SYN
+ * layer set), TUNE DECAY TONE SNAP in the STYLE's ranges, now and then a STACK (ANY, LO-FI). The keys held (they play
+ * in DESIGN): only their lanes rolled. KNOB 3 there is HUMAN (eng_drum.c DH_AT), not the dose */
+static const char *const DD_STYLE[DD_NSTYLE] = {"ANY", "DEEP", "TIGHT", "LO-FI", "ACOUSTIC"};
+static const struct { uint8_t kits, own, syn; int8_t t0, t1; uint8_t d0, d1, n0, n1, s0, s1, stk; } DD_S[DD_NSTYLE] = {
+    /* kits: the model kits allowed, bit k (80 10 66 55 77 DEEP TIGHT PERC); own: Felucca's drums; syn: x / 8 a SYN */
+    {0xFF, 1, 1, -5, 5, 25, 75, 25, 75, 25, 75, 1},     /* ANY */
+    {0x21, 0, 1, -7, 0, 50, 90, 20, 55, 30, 60, 0},     /* DEEP: 80, DEEP; low, long, dark */
+    {0x42, 1, 0, -2, 4, 10, 45, 45, 80, 45, 85, 0},     /* TIGHT: 10, TIGHT; short, bright */
+    {0xFF, 1, 2, -9, -2, 30, 70, 10, 40, 20, 80, 1},    /* LO-FI: low, dull */
+    {0x94, 1, 0, -3, 3, 35, 65, 35, 65, 35, 65, 0},     /* ACOUSTIC: 66 77 PERC, no SYN */
+};
+static uint32_t dc_in(uint32_t a, uint32_t b) { return a + dc_rand() % (b - a + 1u); }
+static void dd_roll(uint32_t tr, uint32_t lanes)
+{
+    const typeof(DD_S[0]) *S = &DD_S[dc.style % DD_NSTYLE];
+    uint8_t b[DV_NLANE * DL_NF];
+    uint32_t l, f, k, n;
+    for (l = 0; l < DV_NLANE; l++)
+        for (f = 0; f < DL_NF; f++)
+            b[l * DL_NF + f] = (uint8_t)dl_get(tr, l, f);
+    for (l = 0; l < DV_NLANE; l++) {
+        uint8_t c[1u + DVT_COUNT + DV_NKIT];
+        uint8_t *x = b + l * DL_NF;
+        if (!((lanes >> l) & 1u))
+            continue;
+        n = 0;
+        c[n++] = 0;                                     /* the kit's own */
+        for (k = 0; S->own && k < DVT_COUNT; k++)
+            if (DV_TYPE_LANE[k] == l)
+                c[n++] = (uint8_t)(1u + k);
+        for (k = 0; k < DV_NKIT; k++)
+            if ((S->kits >> k) & 1u)
+                c[n++] = (uint8_t)(1u + DVT_COUNT + k * DV_NLANE + l);
+        x[DL_VOICE] = dc_rand() % 8u < S->syn ? (uint8_t)(DL_NVOICE + dc_rand() % DS_NSET) : c[dc_rand() % n];
+        x[DL_TUNE] = (uint8_t)(DL_DEF[DL_TUNE] + S->t0 + (int32_t)(dc_rand() % (uint32_t)(S->t1 - S->t0 + 1)));
+        x[DL_DECAY] = (uint8_t)dc_in(S->d0, S->d1);
+        x[DL_TONE] = (uint8_t)dc_in(S->n0, S->n1);
+        x[DL_SNAP] = (uint8_t)dc_in(S->s0, S->s1);
+        k = dc_rand() % DV_NLANE;
+        x[DL_STACK] = (uint8_t)(S->stk && dc_rand() % 10u == 0u && k != l ? k + 1u : 0u);
+    }
+    dl_set_all(tr, b);
+}
+static uint32_t dd_held(void)                           /* the lanes of the keys held (playing them) */
+{
+    uint32_t k, m = 0;
+    for (k = 0; k < 27u; k++)
+        if (((fm1_in.notes >> k) & 1u) && kb_note[k] != KB_SILENT)
+            m |= 1u << drum_lane(kb_note[k]);
+    return m;
+}
 static void dc_swap(void);
-static void dc_knob(int32_t s)                          /* KNOB 3 */
+static void dc_knob(int32_t s)                          /* KNOB 4 */
 {
     track_t *t = TSEL;
     uint32_t i, e = t->eng_req % NENGINES;
@@ -413,6 +468,21 @@ static void dc_knob(int32_t s)                          /* KNOB 3 */
     }
     if (s < 0)
         return;
+    if (e == ENGI_DRUM) {                               /* (the lanes, the one before kept: dc.v's bytes) */
+        uint8_t *o = (uint8_t *)dc.v;
+        uint32_t tr = song.sel % NTRK, l, f, m = dd_held();
+        for (l = 0; l < DV_NLANE; l++)
+            for (f = 0; f < DL_NF; f++)
+                o[l * DL_NF + f] = (uint8_t)dl_get(tr, l, f);
+        dc.eng = (uint8_t)e;
+        dc.ok = 1;
+        dc.b = 1;
+        dd_roll(tr, m ? m : 0xFFu);
+        ui.force = 1;
+        if (!m)
+            dc_hear();
+        return;
+    }
     for (i = 0; i < DC_N; i++)
         dc.v[i] = t->p[dc_id(i)];
     dc.eng = (uint8_t)e;
@@ -476,6 +546,19 @@ static void dc_swap(void)                               /* the sound before the 
     uint32_t i;
     if (!dc.ok || dc.eng != t->eng_req % NENGINES) {
         dc.ok = 0;
+        return;
+    }
+    if (dc.eng == ENGI_DRUM) {                          /* (the lanes: bytes) */
+        uint8_t *o = (uint8_t *)dc.v, cur[DV_NLANE * DL_NF];
+        uint32_t tr = song.sel % NTRK, l, f;
+        for (l = 0; l < DV_NLANE; l++)
+            for (f = 0; f < DL_NF; f++)
+                cur[l * DL_NF + f] = (uint8_t)dl_get(tr, l, f);
+        dl_set_all(tr, o);
+        memcpy(o, cur, sizeof cur);
+        dc.b ^= 1u;
+        ui.force = 1;
+        dc_hear();
         return;
     }
     for (i = 0; i < DC_N; i++) {
@@ -750,19 +833,7 @@ static void layer_key(uint32_t l, uint32_t k)
         }
     } else if (l == LAYER_SCL) {
         TSEL->p[P_ROOT] = (int16_t)((k + 5u) % 12u);    /* the key's note name (F3 = F) */
-    } else if (l == LAYER_EDIT && !key_black(k)) {
-        if (p < NENG_SHOWN && p < LY_INIT)
-            edit_load(eng_vis(p), 0);
-        else if (p == LY_INIT && chain_busy())
-            ui_message("STOP TO EDIT");
-        else if (p == LY_INIT)
-            confirm_open(CF_INIT_SOUND, song.sel);      /* (the dialog closes the layer) */
-        else if (p == LY_CLEAN && chain_busy())
-            ui_message("STOP TO EDIT");
-        else if (p == LY_CLEAN)
-            confirm_open(CF_CLEAN_SOUND, song.sel);
-    } else if (l == LAYER_EDIT) {
-        eqa_key(k, p);                                  /* (black keys: the engine's quick actions) */
+    } else if (l == LAYER_EDIT) {                       /* (Dah) DESIGN: the keys play (seq.c), nothing here */
     } else if (l == LAYER_REC) {
         if (!key_black(k) && p < 4u)
             rec_key(p);
@@ -817,9 +888,11 @@ static void layer_knob(uint32_t k, int32_t s)
         if (k == 0u)
             edit_load(eng_step(TSEL->eng_req, s), 0);
         else if (k == 1u)
-            dc.style = (uint8_t)clamp((int32_t)dc.style + (s > 0 ? 1 : -1), 0, DC_NSTYLE - 1);   /* (Dah) the STYLE */
+            dc.style = (uint8_t)clamp((int32_t)(dc.style % dc_nstyle()) + (s > 0 ? 1 : -1), 0, (int32_t)dc_nstyle() - 1);   /* (Dah) the STYLE */
         else if (k == 3u)
             dc_knob(s);                                 /* (Dah) DICE */
+        else if (TSEL->eng_req % NENGINES == ENGI_DRUM)
+            dh_set(song.sel, (uint32_t)clamp((int32_t)dh_get(song.sel) + (s > 0 ? 1 : -1), 0, 7));   /* .. DRUM: HUMAN */
         else
             dc.dose = (uint8_t)clamp((int32_t)dc.dose + (s > 0 ? 1 : -1), 0, 2);   /* .. its dose */
     } else if (l == LAYER_REC) {                        /* (Dah) as SEQ: KNOB 1 the rows, KNOB 2 the row's value (CLEAR: asked) */
@@ -1399,13 +1472,23 @@ static void layer_cards(uint32_t l)
         }
     } else if (l == LAYER_EDIT) {
         engine_columns();
-        draw_column(1, "STYLE", DC_STYLE[dc.style % DC_NSTYLE], "", VAL(1u), dc.style * 1000 / (DC_NSTYLE - 1), ICON_NONE);
+        {
+            uint32_t dr = TSEL->eng_req % NENGINES == ENGI_DRUM, ns = dr ? DD_NSTYLE : DC_NSTYLE, st = dc.style % ns;
+            char hb[4];
+            draw_column(1, "STYLE", dr ? DD_STYLE[st] : DC_STYLE[st], "", VAL(1u), (int32_t)(st * 1000u / (ns - 1u)), ICON_NONE);
+            if (dr) {                                   /* (DRUM: KNOB 3 HUMAN) */
+                fmt_int(hb, (int32_t)dh_get(song.sel));
+                draw_column(2, "HUMAN", dh_get(song.sel) ? hb : "OFF", "", dh_get(song.sel) ? VAL(2u) : T_DIM,
+                            (int32_t)dh_get(song.sel) * 1000 / 7, ICON_NONE);
+            }
+        }
         {   /* (Dah) DICE: the roll sounding (NEW), the one before it (OLD), none yet (ROLL) */
             uint32_t on = dc.ok && dc.eng == TSEL->eng_req % NENGINES;
             draw_column(3, "DICE", on ? (dc.b ? "NEW" : "OLD") : "ROLL", "", on ? VAL(3u) : T_DIM, on ? (int32_t)dc.b * 1000 : 0,
                         ICON_PROB);
         }
-        draw_column(2, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(2u), dc.dose * 500, ICON_NONE);
+        if (TSEL->eng_req % NENGINES != ENGI_DRUM)
+            draw_column(2, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(2u), dc.dose * 500, ICON_NONE);
     } else if (l == LAYER_SCL) {                        /* the page's four (LY_SCL) */
         uint8_t h = ui.home, pg = ui.page;
         ui.home = 0;

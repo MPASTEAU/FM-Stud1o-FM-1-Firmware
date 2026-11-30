@@ -136,8 +136,8 @@ static uint32_t oct_leds(void)
 {
     if (name_on() && !ui.confirm && !ui.menu)           /* NAME: OCT- cancels, OCT+ (breathing) writes */
         return 1u | OCT_BREATH;
-    if (layer_set_open())                               /* a SET layer: OCT- the layer's (held: RESET), OCT+ nothing */
-        return 1u;
+    if (layer_set_open() && layer_open() != LAYER_EDIT)   /* a SET layer: OCT- the layer's (held: RESET), OCT+ nothing */
+        return 1u;                                      /* (Dah: DESIGN's are the octave's, below) */
     if (ui.menu && !ui.confirm)
         return ui.menu >= 2u ? 1u :                    /* (INFO, ABOUT: OCT- back, lit) */
                ui.menu_sel == MI_LCLEAR ? (ml_count() ? OCT_BREATH : 0u) :   /* LEARN CLEAR: while CCs are learned */
