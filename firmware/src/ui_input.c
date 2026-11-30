@@ -41,6 +41,7 @@ static const uint8_t FAM_BTN[FAM_COUNT] = {B_HOME, B_ENV, B_LFO, B_FX, B_SCL, B_
 static uint32_t cur_fam(void) { return ui.home ? FAM_HOME : cur_page()->fam; }
 
 static int layer_set_open(void);                       /* (ui_layer.c) */
+static uint32_t layer_open(void);
 /* the OCT LEDs, bit 0 OCT- lit, bit 1 OCT+ lit, OCT_BREATH OCT+ breathing (can be pressed: dark .. ~60 %,
  * hal/fm1_input.h fm1_led_breath, #119). In the dialogs and on action pages OCT- (back) is lit and OCT+ breathes
  * while it would do something; the menu: on a value row OCT- and OCT+ both breathe while that way has a value to go to,
@@ -358,7 +359,7 @@ static uint32_t key_leds(uint32_t *br)                 /* (*br: a layer's keys t
     uint32_t c;
     if (br)
         *br = 0;
-    c = name_on() && !ui.menu ? name_leds() : ui.layer ? layer_leds(br) : grid_write() ? grid_leds() :   /* (Dah: the grid
+    c = name_on() && !ui.menu ? name_leds() : ui.layer && ui.layer != LAYER_EDIT ? layer_leds(br) : grid_write() ? grid_leds() :   /* (Dah: the grid
                                                          * armed only: not armed its keys play, lit as they play) */
                  song_keys_on() ? song_leds() :         /* (Dah: SONG: the patterns only, no notes played) */
                  (fm1_in.notes & ~kb_layer) | play_leds() | step_leds();
@@ -2390,7 +2391,8 @@ static void ui_input(void)
     if (((pressed >> panel.btn[B_REC]) & 1u) && ui.ly == LAYER_REC)
         ui.rec_t0 |= 2u;                                /* (REC is its layer's button now: its tap is layer_tap's) */
     layer_oct_open(pressed);                            /* (OCT± with a SET layer's button down: it opens now) */
-    oct_plain = !(ui.menu || ui.confirm || act_cols() || name_on() || layer_set_open() || ui.ml.on || ka_chain_page() ||
+    oct_plain = !(ui.menu || ui.confirm || act_cols() || name_on() || (layer_set_open() && layer_open() != LAYER_EDIT) ||
+                  ui.ml.on || ka_chain_page() ||
                   ka.st);                               /* (Dah: the octave, where nothing else takes OCT- / OCT+) */
     oct = oct_taps(pressed, !oct_plain);                /* (on their release; a tap where its press began) */
     oct = layer_oct(pressed, oct);                      /* (a SET layer's OCT-: its own) */

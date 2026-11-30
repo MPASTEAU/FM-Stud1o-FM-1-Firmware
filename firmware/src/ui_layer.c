@@ -14,12 +14,10 @@
  *              GLO + PLAY: from the top without stopping
  *   SCL  SET   any key: its note name is ROOT; KNOB 1..4 ROOT SCL CHRD VOIC (LY_SCL: the SCL page's first two,
  *              the CHORD page's two; QNT TRN stay on SCL); the LEDs show the root lit and the scale's notes breathing
- *   EDIT SET   the white keys from F3: the engines in PRESETS order (one key each, the NENG_SHOWN one can pick:
- *              engines.c eng_vis), the next white key INIT (LY_INIT: E5), the next CLEAN INIT (LY_CLEAN: F5, 1.5.5)
- *              (the dialog); KNOB 1 ENG, 2 No. (the engine's sounds) (Dah: 3 FAV gone). Sound loads as on PRESETS: the steps
- *              stay, the editor gets RELOAD; they apply while playing too. 1.4.1: the black keys
- *              the selected track's engine's quick actions (EQA below: DRUM 1..8 its lanes' MUTE; other engines
- *              none yet, the keys dark)
+ *   EDIT SET   (Dah) DESIGN: the keys play (the selected track, as without the layer: not the layer's), OCT± tapped
+ *              the octave, OCT- held INIT, OCT+ held CLEAN INIT (their dialogs); KNOB 1 ENG, 2 STYLE, 3 DICE, 4 its
+ *              dose (dc_knob below); the panel the STYLEs and the sound. (Up to 1.6: the white keys the engines, INIT,
+ *              CLEAN, the black keys an engine's quick actions, EQA below, none now reached)
  *   SEQ  SET   (1.2, on every page; up to 1.1.5 SEQ held opened SONG) (Dah) the selected track's QUANTIZE and CLEAR
  *              ALL (ui_tools.c): the PRESETS knob the QUANTIZE amount, OCT+ APPLY; F3 CLEAR ALL (its dialog); KNOB 1..4
  *              LEN DIV SWING GATE (the PATTERN page's up to 1.1.5)
@@ -59,7 +57,7 @@ static const layer_t LAYERS[LAYER_N] = {
                                                          * every page's; no knob in the footer: the cards say them) */
     {B_GLO, LK_SET, FAM_HOME, "GLO", {{KC_OCTDN, "(HOLD) RESET SETTINGS"}}},
     {B_SCL, LK_SET, FAM_SCL, "SCL", {{KC_KEYS, "ROOT"}, {0, 0}, {0, 0}}},
-    {B_EDIT, LK_SET, FAM_HOME, "EDIT", {{KC_KEYS, "ENGINE"}, {0, 0}, {0, 0}}},
+    {B_EDIT, LK_SET, FAM_HOME, "DESIGN", {{KC_KEYS, "PLAY"}, {KC_OCTDN, "HOLD INIT"}, {KC_OCTUP, "CLEAN"}}},
     {B_SEQ, LK_SET, FAM_SEQ, "SEQ", {{KC_OCTDN, "(HOLD) RESET SETTINGS"}}},
     {B_REC, LK_SET, FAM_HOME, "REC", {{KC_OCTDN, "(HOLD) RESET SETTINGS"}}},
 };
@@ -137,9 +135,10 @@ static void layer_masks(void)
 {
     uint32_t m = !layer_allowed() || (ui.ly && (ui.ly_t0 & LY_DEAD)) ? 0u
                : ui.ly ? ly_bit(ui.ly) : layer_bits() & ~fm1_in.buttons;
-    kb_mask = m;
+    kb_mask = m & ~ly_bit(LAYER_EDIT);                  /* (Dah: DESIGN, EDIT's: its keys play) */
     perf_mask = m & ly_bit(LAYER_FX);
-    kb_lock = (uint8_t)(m && ui.lock ? 1u | (ui.lock == LAYER_FX ? 2u : 0u) : 0u);   /* (no button held: the ISR's) */
+    kb_lock = (uint8_t)(m && ui.lock && ui.lock != LAYER_EDIT ? 1u | (ui.lock == LAYER_FX ? 2u : 0u) : 0u);   /* (no button
+                                                         * held: the ISR's) */
 }
 
 /* a layer button pressed (its edge) while none is armed: it is now, a dead one where no layer opens */
@@ -354,21 +353,37 @@ static void edit_load(uint32_t e, int32_t step)
     }
 }
 
-/* (Dah) EDIT's DICE (KNOB 3: turned right a roll, at most one each DC_MS; left the sound before it, right again
- * the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 4 the dose:
+/* (Dah) DESIGN (EDIT's layer): the keys play, KNOB 1 the engine, 2 the STYLE, 3 DICE, 4 its dose; OCT- held INIT, OCT+
+ * held CLEAN INIT (layer_oct). DICE (KNOB 3: turned right a roll, at most one each DC_MS; left the sound before it,
+ * right again the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 4 the dose:
  * SMALL (+-15 % of a value's range), MID (+-40 %), WILD (anywhere in its safe range; a list value, as an LFO's wave,
  * changes too: MID one in three, WILD one in two). Safe: never LEVEL PAN TUNE, pitch, octave, a note, a sample's
  * source (SET, SRC) or a dB; the rolls stay under caps (a long ATTACK, a closed filter, much DIST, deep LFOs, a lot
  * sent) and over floors (DECAY, SUSTAIN), a value already past them left as far but no further. One roll kept to go
- * back to (swapped: its engine's) */
+ * back to (swapped: its engine's).
+ * The STYLE (KNOB 2): ANY as above; the others hold the envelope and the sends in their own ranges (a value outside
+ * brought in) and set the voice: PAD slow in, long out, chorus and reverb, POLY; SHORT no attack, a short decay, low
+ * sustain, POLY; BASS short, sustained, dry, its engine's filter half shut at most, MONO; LEAD sustained, some delay,
+ * MONO; KEYS a quick attack, a medium decay, POLY */
 static const uint8_t DC_COM[] = {P_ATK, P_DEC, P_SUS, P_REL, P_ED_FLT, P_ED_SHP, P_LRATE, P_LWAVE, P_LD_FLT, P_LD_SHP,
-                                 P_LD_AMP, P_DIST, P_CHOR, P_DLY, P_REV, P_DETUNE, P_SPRD};
-static const uint8_t DC_HI[] = {6, 12, 16, 8, 16, 16, 16, 16, 9, 9, 6, 7, 9, 9, 9, 8, 16};   /* /16: the caps */
-static const uint8_t DC_LO[] = {0, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};          /* /16: the floors */
+                                 P_LD_AMP, P_DIST, P_CHOR, P_DLY, P_REV, P_DETUNE, P_SPRD, P_VOICE};
+static const uint8_t DC_HI[] = {6, 12, 16, 8, 16, 16, 16, 16, 9, 9, 6, 7, 9, 9, 9, 8, 16, 0};   /* /16: the caps */
+static const uint8_t DC_LO[] = {0, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};          /* /16: the floors */
+#define DC_NSTYLE 6
+static const char *const DC_STYLE[DC_NSTYLE] = {"ANY", "PAD", "SHORT", "BASS", "LEAD", "KEYS"};
+static const uint8_t DC_SI[7] = {0, 1, 2, 3, 12, 13, 14};   /* the style's: ATK DEC SUS REL, CHOR DLY REV */
+static const uint8_t DC_SR[DC_NSTYLE - 1][7][2] = {   /* each style's ranges (/16), DC_SI's order */
+    {{4, 9}, {6, 14}, {10, 16}, {6, 12}, {4, 12}, {0, 6}, {6, 12}},    /* PAD */
+    {{0, 1}, {1, 6}, {0, 3}, {1, 4}, {0, 6}, {0, 8}, {0, 7}},          /* SHORT */
+    {{0, 1}, {2, 10}, {6, 16}, {1, 4}, {0, 2}, {0, 2}, {0, 2}},        /* BASS */
+    {{0, 2}, {4, 12}, {9, 16}, {2, 6}, {0, 6}, {3, 9}, {1, 6}},        /* LEAD */
+    {{0, 1}, {6, 12}, {4, 11}, {3, 7}, {0, 8}, {0, 4}, {2, 8}},        /* KEYS */
+};
+static const uint8_t DC_SV[DC_NSTYLE] = {0xFF, V_POLY, V_POLY, V_MONO, V_MONO, V_POLY};   /* its voice (0xFF: kept) */
 #define DC_N (sizeof DC_COM + 8u)
 static const char *const DC_DOSE[3] = {"SMALL", "MID", "WILD"};
 #define DC_MS 150u
-static struct { int16_t v[DC_N]; uint8_t eng, ok, b, dose; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll) */
+static struct { int16_t v[DC_N]; uint8_t eng, ok, b, dose, style; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll) */
 static uint32_t dc_rand(void)
 {
     uint32_t x = dc.rnd ? dc.rnd : fm1_ms * 2654435761u | 1u;
@@ -408,6 +423,11 @@ static void dc_knob(int32_t s)                          /* KNOB 3 */
         const param_desc_t *d = param_desc_of(e, id);
         int32_t mn = d->min, mx = d->max, r = mx - mn, lo = mn, hi = mx, v = t->p[id], x;
         f = d->fmt;
+        if (id == P_VOICE) {                            /* (the STYLE's, never rolled) */
+            if (DC_SV[dc.style % DC_NSTYLE] != 0xFFu)
+                t->p[id] = DC_SV[dc.style % DC_NSTYLE];
+            continue;
+        }
         if (r <= 0 || f == F_SEMI || f == F_OCT || f == F_NOTE || f == F_BPM || f == F_STEPS || f == F_DB)
             continue;
         if (f == F_ENUM) {                              /* (a sample's source: an empty slot is silence) */
@@ -424,10 +444,21 @@ static void dc_knob(int32_t s)                          /* KNOB 3 */
             lo = mn + r * DC_LO[i] / 16;
             hi = mn + r * DC_HI[i] / 16;
         } else if (f == F_CUTOFF) {
-            lo = mn + r * 6 / 16;                       /* (an engine's filter: never shut) */
+            lo = mn + r * 6 / 16;                       /* (an engine's filter: never shut; BASS: half at most) */
+            hi = dc.style == 3u ? mn + r * 10 / 16 : mx;
         }
-        lo = v < lo ? v : lo;                           /* (a value past them: as far, no further) */
-        hi = v > hi ? v : hi;
+        {
+            uint32_t j, si = dc.style % DC_NSTYLE;
+            for (j = 0; si && j < 7u && DC_SI[j] != i; j++)
+                ;
+            if (si && j < 7u && i < sizeof DC_COM) {    /* the STYLE's range: a value outside brought in */
+                lo = mn + r * DC_SR[si - 1u][j][0] / 16;
+                hi = mn + r * DC_SR[si - 1u][j][1] / 16;
+            } else {
+                lo = v < lo ? v : lo;                   /* (a value past them: as far, no further) */
+                hi = v > hi ? v : hi;
+            }
+        }
         if (dc.dose == 2u)
             x = lo + (int32_t)(dc_rand() % (uint32_t)(hi - lo + 1));
         else {
@@ -786,7 +817,7 @@ static void layer_knob(uint32_t k, int32_t s)
         if (k == 0u)
             edit_load(eng_step(TSEL->eng_req, s), 0);
         else if (k == 1u)
-            edit_load(NENGINES, s);
+            dc.style = (uint8_t)clamp((int32_t)dc.style + (s > 0 ? 1 : -1), 0, DC_NSTYLE - 1);   /* (Dah) the STYLE */
         else if (k == 2u)
             dc_knob(s);                                 /* (Dah) DICE */
         else
@@ -885,8 +916,27 @@ static uint32_t layer_oct(uint32_t pressed, uint32_t oct)
         }
     } else
         rs_ms = 0;
+    {   /* (Dah) DESIGN: OCT- held INIT, OCT+ held CLEAN INIT (their dialogs); tapped, the octave */
+        static uint32_t ed_ms;
+        uint32_t b = ((fm1_in.buttons >> panel.btn[B_OCTDN]) & 1u) | ((fm1_in.buttons >> panel.btn[B_OCTUP]) & 1u) << 1;
+        if (lo != LAYER_EDIT || (b != 1u && b != 2u))
+            ed_ms = 0;
+        else if (!ed_ms)
+            ed_ms = fm1_ms | 1u;
+        else if (ed_ms != 2u && (int32_t)(fm1_ms - ed_ms) >= 700) {
+            ed_ms = 2u;
+            if (b == 1u)
+                oct_dn_used = 1;
+            else
+                oct_up_used = 1;
+            if (chain_busy())
+                ui_message("STOP TO EDIT");
+            else
+                confirm_open(b == 1u ? CF_INIT_SOUND : CF_CLEAN_SOUND, song.sel);
+        }
+    }
     uint32_t dn = panel.btn[B_OCTDN], up = panel.btn[B_OCTUP], mine;
-    if (layer_set_open())
+    if (layer_set_open() && lo != LAYER_EDIT)
         lys.oct |= (uint8_t)(((pressed >> dn) & 1u) | ((pressed >> up) & 1u) << 1);
     mine = oct & lys.oct;
     if ((mine & 2u) && lys.l == LAYER_SEQ) {           /* (Dah) SEQ: OCT+ nothing (no APPLY: QUANTIZE plays as set;
@@ -1132,28 +1182,14 @@ static void eqa_row(uint32_t n, int32_t y)
             cv_rect(x + (int32_t)w - 7 + j, y + 2 + j, 4 - j, 1, ink);
     }
 }
-static void layer_edit(void)                            /* the engines from F3, INIT next (LY_INIT), CLEAN INIT after */
-{                                                        /* it (1.5.5), the sound under them (cells show the engine's
-                                                         * icon, not the key's note) */
-    uint32_t n = NENG_SHOWN < LY_INIT ? NENG_SHOWN : LY_INIT, cells = n + 2u, i;
-    int32_t p = lc_pitch((cells + 3u) / 4u, LE_FOOT), h = p - 4, sy = (int32_t)graph_h() - LE_FOOT;   /* (Dah: the
-                                                         * cells as big as the panel lets them) */
-    uint32_t na = eqa_count(TSEL);
-    for (i = 0; i < cells; i++) {
-        int32_t x = LC_X(i % 4u), y = 4 + p * (int32_t)(i / 4u);
-        const engine_t *en = ENGINES[eng_vis(i) % NENGINES];
-        if (i < n)
-            lcell(x, y, h, 0, engine_icon(en->name), 0, h > 24 ? en->name : eng_abbr(en->name),
-                  eng_vis(i) == TSEL->eng_req % NENGINES ? LS_SEL : LS_OFF, 0);
-        else
-            lcell(x, y, h, 0, i == n ? ICON_X_WARN : ICON_COUNT, 0, i == n ? "INIT" : "CLEAN",   /* (CLEAN: no icon, the
-                                                                                    * word fills the cell) */
-                  chain_busy() ? LS_DIM : LS_OFF, 0);
-    }
-    if (na)                                             /* the black keys' quick actions in the sound's place (KNOB 2 */
-        eqa_row(na, sy);                                /* still shows its number) */
-    else
-        engine_sound_row(sy + 1);
+static void layer_edit(void)
+{
+    uint32_t i;                                         /* (Dah) DESIGN: the STYLEs, the one picked lit (KNOB 2); the */
+    int32_t p = lc_pitch(2u, LE_FOOT), h = p - 4, sy = (int32_t)graph_h() - LE_FOOT;   /* sound under them; the keys play */
+    for (i = 0; i < DC_NSTYLE; i++)
+        lcell(LC_X(i % 4u), 4 + p * (int32_t)(i / 4u), h, 0, i ? ICON_SHAPE : ICON_PROB, 0, DC_STYLE[i],
+              i == dc.style % DC_NSTYLE ? LS_SEL : LS_OFF, 0);
+    engine_sound_row(sy + 1);
 }
 
 /* (Dah) GLO, SEQ, REC: their rows in the list every menu shows (ui_menu.c ml_draw, as the MENU's): KNOB 1 the row,
@@ -1303,6 +1339,7 @@ static void layer_cards(uint32_t l)
         }
     } else if (l == LAYER_EDIT) {
         engine_columns();
+        draw_column(1, "STYLE", DC_STYLE[dc.style % DC_NSTYLE], "", VAL(1u), dc.style * 1000 / (DC_NSTYLE - 1), ICON_NONE);
         {   /* (Dah) DICE: the roll sounding (NEW), the one before it (OLD), none yet (ROLL) */
             uint32_t on = dc.ok && dc.eng == TSEL->eng_req % NENGINES;
             draw_column(2, "DICE", on ? (dc.b ? "NEW" : "OLD") : "ROLL", "", on ? VAL(2u) : T_DIM, on ? (int32_t)dc.b * 1000 : 0,
@@ -1352,9 +1389,8 @@ static void layer_cards(uint32_t l)
 /* the panel: where its two canvases meet (panel_bands), in a gap between two rows of cells or of the list */
 static int32_t layer_split(uint32_t l)
 {
-    uint32_t n = NENG_SHOWN < LY_INIT ? NENG_SHOWN : LY_INIT;
     return l == LAYER_FX ? 2 + 2 * lc_pitch(5u, 0) : l == LAYER_SCL ? 2 + 2 * lc_pitch(4u, 0)
-         : l == LAYER_EDIT ? 2 + 2 * lc_pitch((n + 5u) / 4u, LE_FOOT)
+         : l == LAYER_EDIT ? 2 + 2 * lc_pitch(2u, LE_FOOT)
          : ml_split(ly_rows(l), lys.sq_row % ly_rows(l), MP_PAD, ly_list_end());
 }
 static void layer_body(void)

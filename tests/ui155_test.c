@@ -319,13 +319,29 @@ static int clean_sounds(track_t *t, uint32_t note)
                (int)pk, act);
     return e > 0u && pk < 32767 && !act;
 }
+/* (Dah) DESIGN (EDIT's layer): OCT- (o B_OCTDN) or OCT+ held there 0.8 s: INIT, CLEAN INIT (their dialogs); the octave
+ * as it was */
+static void design_hold(uint32_t o)
+{
+    int32_t oct = song.octave;
+    btn_down(B_EDIT);
+    frame();
+    btn_down(o);
+    frames(800);
+    btn_up(o);
+    frame();
+    btn_up(B_EDIT);
+    frame();
+    if (song.octave != oct)
+        printf("  DESIGN + OCT held: the octave moved (%d -> %d)\n", oct, song.octave);
+}
 static int clean_init(void)
 {
     int bad = 0, ok = 1, ok3 = 1;
     uint32_t r, e;
     track_t *t;
     char a[24], b[24];
-    for (r = 0; r < NENG_SHOWN; r++) {                 /* every engine one can pick: EDIT + F5, CLEAN (Dah: TOOLS gone) */
+    for (r = 0; r < NENG_SHOWN; r++) {                 /* every engine one can pick: DESIGN + OCT+ held, CLEAN */
         step_t st[NSTEP];
         ui_power_on();
         song.playing = 0;
@@ -336,8 +352,7 @@ static int clean_init(void)
         my_steps(t);
         memcpy(st, t->step, sizeof st);
         go_home(); frame();
-        lay_combo(B_EDIT, white(LY_CLEAN));
-        key_up(white(LY_CLEAN)); btn_up(B_EDIT); frame();
+        design_hold(B_OCTUP);
         ok &= ui.confirm == CF_CLEAN_SOUND;
         press(B_OCTUP);
         ok &= !ui.confirm && msg_is("CLEAN INIT") && !memcmp(st, t->step, sizeof st);
@@ -355,24 +370,56 @@ static int clean_init(void)
     set_engine(ENGI_FM6);
     dress(t);
     go_home(); frame();
-    lay_combo(B_EDIT, white(LY_INIT));
-    key_up(white(LY_INIT)); btn_up(B_EDIT); frame();
-    ok = ui.confirm == CF_INIT_SOUND;
+    design_hold(B_OCTDN);
+    ok = ui.confirm == CF_INIT_SOUND && song.octave == 0;
     press(B_OCTUP);
     ok &= msg_is("SOUND INIT") && t->p[P_E7] == 0 && t->p[P_DLY] == ENGINES[ENGI_FM6]->presets[0].fx[2] - 1;
-    bad += check("  EDIT + E5: INIT as before (the first preset, its sends)", ok);
+    bad += check("  DESIGN + OCT- held: INIT as before (the first preset, its sends), the octave kept", ok);
 
     ui_power_on();
     go_home(); frame();
-    lay_combo(B_EDIT, white(LY_CLEAN));
-    ok = ui.confirm == CF_CLEAN_SOUND && LY_CLEAN == LY_INIT + 1u && LY_CLEAN < 16u;
-    key_up(white(LY_CLEAN)); btn_up(B_EDIT); frame();
+    design_hold(B_OCTUP);
+    ok = ui.confirm == CF_CLEAN_SOUND && song.octave == 0;
     confirm_text(a, b);
     ok &= str_eq(a, "CLEAN INIT SOUND?") && str_eq(b, "NO FX, NO MOD");
     dress(TSEL);
     press(B_OCTUP);
     ok &= msg_is("CLEAN INIT") && clean_is(TSEL, TSEL->eng_req, 77, -30);
-    bad += check("  EDIT + the key after INIT (F5): the dialog \"CLEAN INIT SOUND?\"", ok);
+    bad += check("  DESIGN + OCT+ held: the dialog \"CLEAN INIT SOUND?\", the octave kept", ok);
+
+    {   /* (Dah) DESIGN: its keys play; OCT+ tapped there the octave; STYLE BASS, a roll: MONO, its ranges */
+        const param_desc_t *d;
+        int32_t o0;
+        ui_power_on();
+        song.playing = 0;
+        t = TSEL;
+        set_engine(0);
+        go_home(); frame();
+        btn_down(B_EDIT); frames(700);
+        ok = layer_open() == LAYER_EDIT;
+        key_down(white(3)); frame();
+        ok &= gates() > 0u;
+        key_up(white(3)); frame();
+        o0 = song.octave;
+        press(B_OCTUP);
+        ok &= song.octave == o0 + 1 && layer_open() == LAYER_EDIT;
+        bad += check("  DESIGN: a key plays (a gate), OCT+ tapped there moves the octave", ok);
+        dc.style = 3;                                    /* BASS */
+        dc.dose = 2;
+        t->p[P_VOICE] = V_POLY;
+        t->p[P_ATK] = 100;
+        fm1_ms += 1000;
+        layer_knob(2, 1);
+        d = &TP[P_ATK];
+        ok = t->p[P_VOICE] == V_MONO && t->p[P_ATK] <= d->min + (d->max - d->min) / 16 && dc.ok && dc.b;
+        d = &TP[P_REL];
+        ok &= t->p[P_REL] <= d->min + (d->max - d->min) * 4 / 16;
+        fm1_ms += 1000;
+        layer_knob(2, -1);                               /* the sound before */
+        ok &= t->p[P_VOICE] == V_POLY && t->p[P_ATK] == 100 && !dc.b;
+        bad += check("  DESIGN: STYLE BASS rolled: MONO, ATTACK and RELEASE in its ranges; KNOB 3 left: the sound before", ok);
+        btn_up(B_EDIT); frame();
+    }
     return bad;
 }
 
