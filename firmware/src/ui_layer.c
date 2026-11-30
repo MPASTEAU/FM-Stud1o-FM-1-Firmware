@@ -354,6 +354,101 @@ static void edit_load(uint32_t e, int32_t step)
     }
 }
 
+/* (Dah) EDIT's DICE (KNOB 3: turned right a roll, at most one each DC_MS; left the sound before it, right again
+ * the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 4 the dose:
+ * SMALL (+-15 % of a value's range), MID (+-40 %), WILD (anywhere in its safe range; a list value, as an LFO's wave,
+ * changes too: MID one in three, WILD one in two). Safe: never LEVEL PAN TUNE, pitch, octave, a note, a sample's
+ * source (SET, SRC) or a dB; the rolls stay under caps (a long ATTACK, a closed filter, much DIST, deep LFOs, a lot
+ * sent) and over floors (DECAY, SUSTAIN), a value already past them left as far but no further. One roll kept to go
+ * back to (swapped: its engine's) */
+static const uint8_t DC_COM[] = {P_ATK, P_DEC, P_SUS, P_REL, P_ED_FLT, P_ED_SHP, P_LRATE, P_LWAVE, P_LD_FLT, P_LD_SHP,
+                                 P_LD_AMP, P_DIST, P_CHOR, P_DLY, P_REV, P_DETUNE, P_SPRD};
+static const uint8_t DC_HI[] = {6, 12, 16, 8, 16, 16, 16, 16, 9, 9, 6, 7, 9, 9, 9, 8, 16};   /* /16: the caps */
+static const uint8_t DC_LO[] = {0, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};          /* /16: the floors */
+#define DC_N (sizeof DC_COM + 8u)
+static const char *const DC_DOSE[3] = {"SMALL", "MID", "WILD"};
+#define DC_MS 150u
+static struct { int16_t v[DC_N]; uint8_t eng, ok, b, dose; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll) */
+static uint32_t dc_rand(void)
+{
+    uint32_t x = dc.rnd ? dc.rnd : fm1_ms * 2654435761u | 1u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return dc.rnd = x;
+}
+static uint32_t dc_id(uint32_t i) { return i < sizeof DC_COM ? DC_COM[i] : P_E0 + i - sizeof DC_COM; }
+static void dc_swap(void);
+static void dc_knob(int32_t s)                          /* KNOB 3 */
+{
+    track_t *t = TSEL;
+    uint32_t i, e = t->eng_req % NENGINES;
+    if (fm1_ms - dc.t < DC_MS)
+        return;
+    dc.t = fm1_ms;
+    if (dc.ok && dc.eng == e && (s < 0) == dc.b) {      /* (left on the roll, right on the one before: the other) */
+        dc_swap();
+        return;
+    }
+    if (s < 0)
+        return;
+    for (i = 0; i < DC_N; i++)
+        dc.v[i] = t->p[dc_id(i)];
+    dc.eng = (uint8_t)e;
+    dc.ok = 1;
+    dc.b = 1;
+    for (i = 0; i < DC_N; i++) {
+        uint32_t id = dc_id(i), f;
+        const param_desc_t *d = param_desc_of(e, id);
+        int32_t mn = d->min, mx = d->max, r = mx - mn, lo = mn, hi = mx, v = t->p[id], x;
+        f = d->fmt;
+        if (r <= 0 || f == F_SEMI || f == F_OCT || f == F_NOTE || f == F_BPM || f == F_STEPS || f == F_DB)
+            continue;
+        if (f == F_ENUM) {                              /* (a sample's source: an empty slot is silence) */
+            if (str_eq(d->label, "SET") || str_eq(d->label, "SRC") || dc_rand() % (dc.dose == 2u ? 2u : 3u) ||
+                !dc.dose)
+                continue;
+            t->p[id] = (int16_t)(mn + (int32_t)(dc_rand() % (uint32_t)(r + 1)));
+            continue;
+        }
+        if (i < sizeof DC_COM && f == F_BIPCT) {        /* (around the middle) */
+            lo = (mn + mx) / 2 - r / 2 * DC_HI[i] / 16;
+            hi = (mn + mx) / 2 + r / 2 * DC_HI[i] / 16;
+        } else if (i < sizeof DC_COM) {
+            lo = mn + r * DC_LO[i] / 16;
+            hi = mn + r * DC_HI[i] / 16;
+        } else if (f == F_CUTOFF) {
+            lo = mn + r * 6 / 16;                       /* (an engine's filter: never shut) */
+        }
+        lo = v < lo ? v : lo;                           /* (a value past them: as far, no further) */
+        hi = v > hi ? v : hi;
+        if (dc.dose == 2u)
+            x = lo + (int32_t)(dc_rand() % (uint32_t)(hi - lo + 1));
+        else {
+            int32_t w = r * (dc.dose ? 40 : 15) / 100;
+            x = v + (int32_t)(dc_rand() % (uint32_t)(2 * w + 1)) - w;
+        }
+        t->p[id] = (int16_t)clamp(x, lo, hi);
+    }
+    ui.force = 1;
+}
+static void dc_swap(void)                               /* the sound before the roll / the roll */
+{
+    track_t *t = TSEL;
+    uint32_t i;
+    if (!dc.ok || dc.eng != t->eng_req % NENGINES) {
+        dc.ok = 0;
+        return;
+    }
+    for (i = 0; i < DC_N; i++) {
+        int16_t x = t->p[dc_id(i)];
+        t->p[dc_id(i)] = dc.v[i];
+        dc.v[i] = x;
+    }
+    dc.b ^= 1u;
+    ui.force = 1;
+}
+
 /* GLO TAP: from the third tap the tempo of the taps (the last 4); 2 s without one starts over. INT clock only */
 static void glo_tap(void)
 {
@@ -684,6 +779,10 @@ static void layer_knob(uint32_t k, int32_t s)
             edit_load(eng_step(TSEL->eng_req, s), 0);
         else if (k == 1u)
             edit_load(NENGINES, s);
+        else if (k == 2u)
+            dc_knob(s);                                 /* (Dah) DICE */
+        else
+            dc.dose = (uint8_t)clamp((int32_t)dc.dose + (s > 0 ? 1 : -1), 0, 2);   /* .. its dose */
     } else if (l == LAYER_REC) {                        /* (Dah) as SEQ: KNOB 1 the rows, KNOB 2 the row's value (CLEAR: asked) */
         if (k == 0u) {
             seq_row(s);
@@ -1196,6 +1295,12 @@ static void layer_cards(uint32_t l)
         }
     } else if (l == LAYER_EDIT) {
         engine_columns();
+        {   /* (Dah) DICE: the roll sounding (NEW), the one before it (OLD), none yet (ROLL) */
+            uint32_t on = dc.ok && dc.eng == TSEL->eng_req % NENGINES;
+            draw_column(2, "DICE", on ? (dc.b ? "NEW" : "OLD") : "ROLL", "", on ? VAL(2u) : T_DIM, on ? (int32_t)dc.b * 1000 : 0,
+                        ICON_PROB);
+        }
+        draw_column(3, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(3u), dc.dose * 500, ICON_NONE);
     } else if (l == LAYER_SCL) {                        /* the page's four (LY_SCL) */
         uint8_t h = ui.home, pg = ui.page;
         ui.home = 0;

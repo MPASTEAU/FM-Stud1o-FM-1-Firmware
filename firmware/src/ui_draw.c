@@ -1461,9 +1461,7 @@ static void engine_columns(void)
     draw_column(0, "ENG", ENGINES[e]->name, "", VAL(0u), (int32_t)eng_rank(e) * 1000 / (NENG_SHOWN > 1 ? NENG_SHOWN - 1 : 1),
                 engine_icon(ENGINES[e]->name));
     draw_column(1, "No.", val, u, VAL(1u), total > 1u ? (int32_t)(cur * 1000u / (total - 1u)) : 0, ICON_NONE);
-    draw_column(2, "", "", "", T_THEME, -1, ICON_NONE);
-    draw_column(3, "", "", "", T_THEME, -1, ICON_NONE);
-}
+}                                                       /* (Dah: 3 and 4 DICE's, ui_layer.c) */
 static void draw_columns_in(void);
 static uint8_t col_from;                               /* (the SEQ layer: KNOB 1 and 2 its own, ui_layer.c layer_cards) */
 /* the four cards in the colour of where one is: a page's family (ux.fam), HOME the selected track's */
