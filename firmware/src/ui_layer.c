@@ -1167,28 +1167,88 @@ static void layer_scl(void)                             /* KNOB 2's scales, 4 x 
  * apart (8: 25 px, as SEQ TOOLS' lanes; 11: 17 px): the name; SET EQ_SHOW_MUTE: off a muted track's KEY; a HOLD one's
  * corner triangle */
 #define LE_FOOT 22                                       /* (Dah) EDIT: the sound's row (or the actions') under the grid */
-static void eqa_row(uint32_t n, int32_t y)
+/* (Dah) DESIGN's panel, the sound pictured as it goes: the output (a scope over the top, triggered on a rising zero
+ * crossing, auto-scaled: fx.c scope_buf), under it the selected track's envelope (ATK DEC SUS REL, as graph_adsr) and
+ * its LFO's cycle (the wave, its depth's colour: DIM unused) with where it is now (a note sounding: the accent); the
+ * sound's row at the foot. Redrawn each frame (draw_layer: the scope's place in its sig) */
+static void dz_scope(int32_t x0, int32_t y0, int32_t w, int32_t h, uint16_t c)
 {
-    uint32_t i, w = (228u - 4u * (n - 1u)) / n;
-    for (i = 0; i < n; i++) {
-        const eqa_t *a = eqa_of(TSEL, i);
-        uint32_t on = a->on(TSEL, a->arg) != 0u, st = a->show == EQ_SHOW_MUTE ? (on ? LS_OFF : LS_MUTE)
-                    : on ? (a->kind == LK_HOLD ? LS_HELD : LS_SEL) : LS_OFF;
-        int32_t x = 6 + (int32_t)((w + 4u) * i), j;
-        uint16_t ink, fill = lc_box(x, y, (int32_t)w, 18, lc_fill(st, &ink));
-        GFX_HOOK_ALIGN(x, y, x + (int32_t)w, y + 18, AL_HV, "edit quick action cell name centred");
-        cv_text_in(x, y + CAP_IN(S, 18), (int32_t)w, &AF_S, a->name(TSEL, a->arg), ink, fill);
-        for (j = 0; a->kind == LK_HOLD && j < 4; j++)
-            cv_rect(x + (int32_t)w - 7 + j, y + 2 + j, 4 - j, 1, ink);
+    int16_t *snap = ui_tmp;
+    uint32_t sw = scope_w, i, trig = 0;
+    int32_t cy = y0 + h / 2, a = h / 2 - 2, py = cy, x, peak = 1500;
+    for (i = 0; i < SCOPE_N; i++) {
+        snap[i] = scope_buf[(sw + i) & (SCOPE_N - 1u)];
+        peak = snap[i] > peak ? snap[i] : -snap[i] > peak ? -snap[i] : peak;
     }
+    for (i = 1; i < SCOPE_N - (uint32_t)w; i++)
+        if (snap[i - 1] < 0 && snap[i] >= 0) {
+            trig = i;
+            break;
+        }
+    cv_rect(x0, cy, w, 1, T_RAISE);
+    for (x = 0; x < w; x++) {
+        int32_t y = cy - snap[trig + (uint32_t)x] * a / peak;
+        if (x)
+            cv_line_t(x0 + x - 1, py, x0 + x, y, c, 2);
+        py = y;
+    }
+}
+static void dz_env(const track_t *t, int32_t x0, int32_t y0, int32_t w, int32_t h, uint16_t c)
+{
+    int32_t a = 2 + t->p[P_ATK] * (w / 4) / 127, d = 3 + t->p[P_DEC] * (w / 4) / 127, r = 3 + t->p[P_REL] * (w / 4) / 127;
+    int32_t top = y0 + 2, bot = y0 + h - 2, sus = t->p[P_SUS] * 1000 / 127, x1 = x0 + a, x3 = x0 + w - r, i, px, py;
+    int32_t e = 32768;
+#define DZY(lvl) (bot - (lvl) * (bot - top) / 1000)
+    cv_rect(x0, bot + 1, w, 1, T_RAISE);
+    cv_line_t(x0, bot, x1, top, c, 2);
+    px = x1;
+    py = top;
+    for (i = 1; i <= d; i++) {
+        e = (e * (32768 - 150733 / d)) >> 15;
+        cv_line_t(px, py, x1 + i, DZY(sus + ((1000 - sus) * e >> 15)), c, 2);
+        px = x1 + i;
+        py = DZY(sus + ((1000 - sus) * e >> 15));
+    }
+    cv_line_t(px, py, x3, DZY(sus), c, 2);
+    px = x3;
+    py = DZY(sus);
+    e = 32768;
+    for (i = 1; i <= r; i++) {
+        e = (e * (32768 - 150733 / r)) >> 15;
+        cv_line_t(px, py, x3 + i, DZY(sus * e >> 15), c, 2);
+        px = x3 + i;
+        py = DZY(sus * e >> 15);
+    }
+#undef DZY
+}
+static void dz_lfo(track_t *t, int32_t x0, int32_t y0, int32_t w, int32_t h, uint16_t c)
+{
+    uint32_t ph = (uint32_t)t->p[P_LPHASE] << 25;
+    int32_t x, cy = y0 + h / 2, a = h / 2 - 2, py = cy, used = t->p[P_LD_PIT] | t->p[P_LD_FLT] | t->p[P_LD_SHP] |
+                                                            t->p[P_LD_AMP];
+    cv_rect(x0, cy, w, 1, T_RAISE);
+    for (x = 0; x < w; x++) {
+        int32_t v = lfo_wave(t, ph + (uint32_t)x * (0xFFFFFFFFu / (uint32_t)w)), y;
+        if (t->p[P_LWAVE] == 4)
+            v = (int32_t)((x / 6 * 2654435761u) >> 16) - 32768;
+        y = cy - v * a / 32768;
+        if (x)
+            cv_line_t(x0 + x - 1, py, x0 + x, y, used ? c : T_DIM, 2);
+        py = y;
+    }
+    if (lfo_live(t))                                    /* where it is now, a note sounding */
+        cv_rect(x0 + (int32_t)((t->lfo_ph - ph) / (0xFFFFFFFFu / (uint32_t)w)), y0, 2, h, T_ACCENT);
 }
 static void layer_edit(void)
 {
-    uint32_t i;                                         /* (Dah) DESIGN: the STYLEs, the one picked lit (KNOB 2); the */
-    int32_t p = lc_pitch(2u, LE_FOOT), h = p - 4, sy = (int32_t)graph_h() - LE_FOOT;   /* sound under them; the keys play */
-    for (i = 0; i < DC_NSTYLE; i++)
-        lcell(LC_X(i % 4u), 4 + p * (int32_t)(i / 4u), h, 0, i ? ICON_SHAPE : ICON_PROB, 0, DC_STYLE[i],
-              i == dc.style % DC_NSTYLE ? LS_SEL : LS_OFF, 0);
+    int32_t sy = (int32_t)graph_h() - LE_FOOT, top = sy - 6, sh = top * 55 / 100, bh = top - sh - 8;
+    uint16_t c = ux.trk[song.sel % NTRK];
+    dz_scope(6, 4, 228, sh, c);
+    GFX_HOOK_ALIGN(6, sh + 8, 116, sh + 8 + 10, AL_V, "design env label");
+    cv_text(6, sh + 8 - AF_S_CAP_Y, &AF_S, "ENV", T_DIM);
+    cv_text(124, sh + 8 - AF_S_CAP_Y, &AF_S, "LFO", T_DIM);
+    dz_env(TSEL, 6, sh + 20, 110, bh - 12, c);
+    dz_lfo(TSEL, 124, sh + 20, 110, bh - 12, c);
     engine_sound_row(sy + 1);
 }
 
@@ -1440,8 +1500,9 @@ static void draw_layer(void)
                (uint32_t)TSEL->p[P_SLEN] * 257u + (uint32_t)TSEL->p[P_SDIV] * 8191u + lys.sq_row * 65537u + ps_gen * 3u;   /* (Dah:
                                                          * QUANTIZE, the steps' nudges, the row picked) */
     else
-        sig += snd_id() * 31u + (uint32_t)chain_busy() * 3u + up_gen * 101u +
-               eqa_sig() * 2654435761u;
+        sig += snd_id() * 31u + (uint32_t)chain_busy() * 3u + up_gen * 101u + scope_w * 2654435761u +
+               (uint32_t)(TSEL->p[P_ATK] + TSEL->p[P_DEC] * 131 + TSEL->p[P_SUS] * 8191 + TSEL->p[P_REL] * 65537) * 7u +
+               TSEL->lfo_ph;                            /* (Dah: DESIGN's pictures move, each frame) */
     sig += graph_h() * 40503u + (uint32_t)(uint16_t)mr.dy * 1000003u + ui_prefs * 7u;   /* (the list gliding: its panel) */
     if (ui.force || sig != ui.layer_sig) {
         ui.layer_sig = sig;
