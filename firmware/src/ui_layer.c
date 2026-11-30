@@ -377,6 +377,12 @@ static uint32_t dc_rand(void)
     x ^= x << 5;
     return dc.rnd = x;
 }
+static void dc_hear(void)                               /* stopped: the sound heard (seq.c seq_preview), as a
+                                                         * sound picked (whatever MENU > PREVIEW: a roll is to hear) */
+{
+    if (!song.playing && !chain_busy())
+        pv_req = (uint8_t)(song.sel + 1u);
+}
 static uint32_t dc_id(uint32_t i) { return i < sizeof DC_COM ? DC_COM[i] : P_E0 + i - sizeof DC_COM; }
 static void dc_swap(void);
 static void dc_knob(int32_t s)                          /* KNOB 3 */
@@ -431,6 +437,7 @@ static void dc_knob(int32_t s)                          /* KNOB 3 */
         t->p[id] = (int16_t)clamp(x, lo, hi);
     }
     ui.force = 1;
+    dc_hear();
 }
 static void dc_swap(void)                               /* the sound before the roll / the roll */
 {
@@ -447,6 +454,7 @@ static void dc_swap(void)                               /* the sound before the 
     }
     dc.b ^= 1u;
     ui.force = 1;
+    dc_hear();
 }
 
 /* GLO TAP: from the third tap the tempo of the taps (the last 4); 2 s without one starts over. INT clock only */
