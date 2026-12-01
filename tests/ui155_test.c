@@ -404,6 +404,17 @@ static int clean_init(void)
         press(B_OCTUP);
         ok &= song.octave == o0 + 1 && layer_open() == LAYER_EDIT;
         bad += check("  DESIGN: a key plays (a gate), OCT+ tapped there moves the octave", ok);
+        {   /* (Dah) LIVE MODE on: DESIGN's keys are LIVE's, as everywhere (none sounds) */
+            uint32_t g0;
+            key_up(white(3)); frame(); blocks(400);
+            live_mode = 1; frame();
+            g0 = gates();
+            key_down(white(3)); frame();
+            ok = layer_open() == LAYER_EDIT && song.grid == 4u && gates() == g0;
+            key_up(white(3)); frame();
+            live_mode = 0; frame();
+            bad += check("  DESIGN, LIVE MODE on: the keys are LIVE's (none sounds)", ok);
+        }
         {   /* (the bug: a key let go while EDIT is held picked an engine) */
             uint32_t e0 = TSEL->eng_req, k2;
             for (k2 = 0; k2 < 6u; k2++) {
@@ -458,6 +469,20 @@ static int clean_init(void)
             bad += check("  DESIGN on DRUM: KNOB 3 HUMAN 0..7 in the track's patch", ok);
             btn_up(B_EDIT); frame();
         }
+    }
+    {   /* (Dah) LIVE MODE on a SEQ page (its keys record): DESIGN opened over it, LIVE's keys */
+        btn_up(B_EDIT); frame(); ui_power_on(); song.playing = 0; set_engine(0);
+        live_mode = 1; open_family(FAM_SEQ); frame();
+        ok = song.grid == 0u;
+        btn_down(B_EDIT); frames(700);
+        btn_up(B_EDIT); frame();
+        key_down(white(3)); frame();
+        ok &= layer_open() == LAYER_EDIT && song.grid == 4u && gates() == 0u;
+        key_up(white(3)); frame();
+        press(B_EDIT); frames(5);
+        ok &= !layer_open() && song.grid == 0u;
+        live_mode = 0; frame();
+        bad += check("  DESIGN over a SEQ page, LIVE MODE on: the keys LIVE's, the SEQ page's again after", ok);
     }
     return bad;
 }
