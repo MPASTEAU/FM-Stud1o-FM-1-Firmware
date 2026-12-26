@@ -1093,6 +1093,14 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
 
 static int midi_note_held(const track_t *t, uint32_t note);
 static int midi_local_held(const track_t *t, uint32_t note);
+static int snd_held(const track_t *t, uint32_t note)
+{
+    uint32_t i;
+    for (i = 0; song.playing && i < t->seq_n; i++)
+        if (t->seq_notes[i] == note)
+            return 1;
+    return sus_held(trk_index(t), note) || midi_local_held(t, note) || midi_note_held(t, note);
+}
 /* (Dah) the pattern plays note on track t now (its step's notes, not through the ARP): a key of that note let go
  * leaves it to the pattern (a note held over the loop's end, recorded, played again from step 1: let go in that pass,
  * it cut the take's own note, silent to the loop's end) */
@@ -2098,6 +2106,10 @@ static __attribute__((noinline)) void seq_preview(void)
             if ((sus_any(pv_len) && !sus_is_cut(pv_len)) || (trk[pv_len].p[P_AHOLD] && (trk[pv_len].nheld || pv_len + 1u == i)))
                 return;
     i &= 0x7Fu;
+    if (!w)                                          /* (its own notes held: they play the new sound, engine_block) */
+        for (pv_len = 0; pv_len < NVOICE; pv_len++)
+            if (i && trk[(i - 1u) % NTRK].v[pv_len].gate && trk[(i - 1u) % NTRK].v[pv_len].active)
+                return;
     if ((song.playing && !w) || cin_left || --i >= NTRK)
         return;
     pv_note = (uint8_t)(w ? w : trk[i].eng_req % NENGINES == ENGI_DRUM ? DRUM_LANE_NOTE[0] : 60u);

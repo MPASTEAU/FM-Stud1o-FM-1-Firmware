@@ -450,7 +450,6 @@ static int up_load(uint32_t k)
     r = up_rec(k);
     up_values(r, v);
     load_begin(t, LOAD_SOUND);
-    panic_req |= (uint8_t)(1u << song.sel);
     {
         fm1_irq_off();                                  /* the audio ISR must not see half a sound */
         t->eng_req = r->engine;

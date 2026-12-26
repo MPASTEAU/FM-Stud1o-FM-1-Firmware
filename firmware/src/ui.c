@@ -1306,9 +1306,43 @@ static void mom_back(const track_t *t)            /* a sound load into t (0: a p
         }
     mom.n = (uint8_t)k;
 }
+/* (Dah) track t silent for a change of its sound (voice.c snd_take): waits for the fade, ~4 ms, 12 at most (the audio
+ * stopped). Not in the tests nor the browser, whose audio runs in this same loop: at once */
+static void snd_cut(track_t *t)
+{
+    uint32_t me = trk_index(t) + 1u, i, any = 0;
+    for (i = 0; i < NVOICE; i++)
+        any |= t->v[i].active;
+    if (!any || snd_trk || (snd_cap && trk[(snd_cap - 1u) % NTRK].xf_on))   /* (none sounding; one still on its way) */
+        return;
+    snd_cap = 0;
+#if defined(__MACH__) || (defined(FELUCCA_WEB) && FELUCCA_WEB)
+    fm1_irq_off();
+    snd_take(t);
+    t->xf = 0;
+    for (i = 0; i < NVOICE; i++)
+        t->v[i].active = 0;
+    snd_trk = (uint8_t)me;
+    fm1_irq_on();
+#else
+    {
+        uint32_t t0 = fm1_ticks();
+        snd_trk = (uint8_t)me;
+        while ((snd_cap != me || t->xf) && fm1_ticks() - t0 < 12000u * FM1_TICKS_PER_US)
+            ;
+    }
+#endif
+}
+static void snd_back(track_t *t)
+{
+    if (snd_trk == trk_index(t) + 1u)
+        snd_trk = 0;
+}
 static void load_begin(track_t *t, uint32_t what)
 {
     uint32_t i = trk_index(t);
+    if ((what & LOAD_SOUND) && !load_depth)
+        snd_cut(t);
     if (what & LOAD_SOUND) {
         mom_back(t);                              /* (MOMENTARY: the sound as it was, then the load) */
         drum_mute[i] = 0;                         /* (1.4.1: the lanes' mutes go with the sound) */
@@ -1329,6 +1363,7 @@ static void load_end(track_t *t)
         load_mo = 0;
     }
     motion_rebase(t);
+    snd_back(t);
 }
 
 static int param_kept(uint32_t i);
@@ -1399,7 +1434,6 @@ static void apply_preset_to(track_t *t, uint32_t pi)
         return;                                       /* (core.h drum_from_perc) */
     }
     load_begin(t, LOAD_SOUND);
-    panic_req |= (uint8_t)(1u << trk_index(t));       /* MONO/POLY may change: release what sounds */
     t->user = 0;
     if (t == TSEL)
         sync_reload = 1;

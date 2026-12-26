@@ -1445,9 +1445,57 @@ static int master_holds(void)
     return bad;
 }
 
+/* (Dah) a sound changed under notes held: they stop and start again on it (a latch, a key, the pattern's), one let go in
+ * between does not; DICE and a preset alike */
+static int sound_again(void)
+{
+    int bad = 0, ok = 1;
+    uint32_t a, k, e;
+    ui_power_on();
+    song.playing = 0;
+    track_select(0);
+    for (k = 0; k < 4u; k++) {                          /* latched POLY, a key MONO, .. on two engines */
+        e = k & 1u ? ENGI_FM6 : 0u;
+        set_engine(e); dr_run(20);
+        TSEL->p[P_AHOLD] = k < 2u;
+        TSEL->p[P_AMODE] = 0;
+        TSEL->p[P_VOICE] = k < 2u ? V_POLY : V_MONO;
+        go_home(); frame(); song.octave = 0;
+        key_down(ms_down(60)); if (k < 2u) key_up(ms_down(60));
+        dr_run(40);
+        a = dr_age(0, 60);
+        ok &= a != 0u;
+        apply_preset(1);
+        if (k >= 2u) TSEL->p[P_VOICE] = V_MONO;
+        dr_run(8);
+        ok &= dr_age(0, 60) > a && trk_gates(0) == 1u;
+        a = dr_age(0, 60);
+        dc.dose = 2; dc.style = 1; dc.ok = 0; fm1_ms += 1000;
+        dc_knob(1);
+        dr_run(8);
+        ok &= dr_age(0, 60) > a;
+        TSEL->p[P_AHOLD] = 0;
+        key_up(ms_down(60)); dr_run(4);
+        ok &= !trk_gates(0) && !snd_cap && !snd_trk;
+    }
+    set_engine(0); dr_run(20);
+    TSEL->p[P_AHOLD] = 0;
+    TSEL->p[P_VOICE] = V_POLY;
+    key_down(ms_down(60)); key_down(ms_down(64)); dr_run(20);
+    snd_cut(TSEL);
+    key_up(ms_down(64));
+    snd_back(TSEL);
+    dr_run(4);
+    ok &= dr_age(0, 60) && !dr_age(0, 64);
+    key_up(ms_down(60)); dr_run(2000);
+    pv_req = 0;
+    bad += check("SOUND: a preset or DICE under held notes: they stop and start again on it, clean", ok);
+    return bad;
+}
+
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds() + sound_again();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }

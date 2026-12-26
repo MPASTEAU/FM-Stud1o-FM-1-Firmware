@@ -135,7 +135,17 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 #ifdef FM1_INPUT_LAT
             kb_out_tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
 #endif
+#if FELUCCA_CPU2 && defined(C1_TICKS)
+            {                                       /* (what a block takes besides its parts, its worst lately: mix_plan) */
+                uint32_t bt = fm1_ticks();
+                audio_block(o + 2u * b, CTL);
+                bt = fm1_ticks() - bt;
+                bt = bt > mix_pt ? bt - mix_pt : 0u;
+                mix_rest = (uint16_t)(bt > mix_rest ? (bt < 60000u ? bt : 60000u) : mix_rest - (mix_rest >> 7));
+            }
+#else
             audio_block(o + 2u * b, CTL);
+#endif
         }
         fm1_audio_ack_half();
         audio_halves++;

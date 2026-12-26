@@ -695,7 +695,9 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
         dc.eng = (uint8_t)e;
         dc.ok = 1;
         dc.b = 1;
+        snd_cut(t);
         dd_roll(tr, m ? m : 0xFFu);
+        snd_back(t);
         ui.force = 1;
         if (!m)
             dc_hear();
@@ -780,10 +782,13 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
             dc_safe(e, n);
         if (DC_SV[st] != 0xFFu)
             *dc_p(n, P_VOICE) = DC_SV[st];
+        snd_cut(t);                                     /* (what is held fades, then plays the new sound) */
         for (i = 0; i < DC_N; i++) {
             const param_desc_t *d = param_desc_of(e, dc_id(i));
             t->p[dc_id(i)] = (int16_t)clamp(n[i], d->min, d->max);
         }
+        fm6_poll();                                     /* (FM6: its voice there before the notes) */
+        snd_back(t);
     }
     ui.force = 1;
     dc_hear();
@@ -802,18 +807,23 @@ static void dc_swap(void)                               /* the sound before the 
         for (l = 0; l < DV_NLANE; l++)
             for (f = 0; f < DL_NF; f++)
                 cur[l * DL_NF + f] = (uint8_t)dl_get(tr, l, f);
+        snd_cut(t);
         dl_set_all(tr, o);
+        snd_back(t);
         memcpy(o, cur, sizeof cur);
         dc.b ^= 1u;
         ui.force = 1;
         dc_hear();
         return;
     }
+    snd_cut(t);
     for (i = 0; i < DC_N; i++) {
         int16_t x = t->p[dc_id(i)];
         t->p[dc_id(i)] = dc.v[i];
         dc.v[i] = (int8_t)x;
     }
+    fm6_poll();
+    snd_back(t);
     dc.b ^= 1u;
     ui.force = 1;
     dc_hear();

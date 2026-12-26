@@ -525,9 +525,44 @@ static void trk_all_off(track_t *t)
  * then the engine switches and the notes that came during the fade start on it. A part with nothing
  * sounding switches at once. */
 #define XF_BLOCKS 4u                                    /* 4 x 32 samples: 2.9 ms */
+/* (Dah) a sound load (a preset, INIT, DICE) under sounding notes: the main loop asks for silence (snd_trk: track + 1,
+ * snd_cut), the ISR fades the voices over XF_BLOCKS on the old sound and says so (snd_cap), the sound changes, then
+ * (snd_back) the notes still held start again on it: no value jumps under a sounding voice (a click) */
+static volatile uint8_t snd_trk __attribute__((section(".pool"))), snd_cap __attribute__((section(".pool")));
+static uint8_t snd_n __attribute__((section(".pool"))), snd_note[8] __attribute__((section(".pool"))),
+               snd_vel __attribute__((section(".pool")));
+static int snd_held(const track_t *t, uint32_t note);  /* seq.c: a key, a latch, MIDI IN or the pattern holds it */
+static __attribute__((noinline)) void snd_take(track_t *t)
+{
+    uint32_t i, any = 0, mono = trk_vmode(t) != V_POLY;
+    snd_n = 0;
+    for (i = 0; i < NVOICE; i++) {
+        any |= t->v[i].active;
+        if (!mono && t->v[i].active && t->v[i].gate && !ENGINES[t->engine]->oneshot) {
+            snd_note[snd_n++] = t->v[i].note;
+            snd_vel = t->v[i].mvel;
+        }
+    }
+    if (mono) {
+        for (i = 0; i < t->nmono && i < 8u; i++)
+            snd_note[snd_n++] = t->mono_stack[i];
+        snd_vel = t->v[0].mvel;
+    }
+    t->xf = t->xf_on ? t->xf : any ? XF_BLOCKS : 0u;
+    t->xf_on = 1;
+    snd_cap = (uint8_t)(t - trk + 1);
+}
 static void engine_block(track_t *t)
 {
-    uint32_t i, any = 0;
+    uint32_t i, any = 0, me = (uint32_t)(t - trk) + 1u;
+    if (snd_trk == me) {
+        if (snd_cap != me)
+            snd_take(t);
+        if (!t->xf)                                     /* faded: silent till the new sound is there */
+            for (i = 0; i < NVOICE; i++)
+                t->v[i].active = 0;
+        return;
+    }
     if (t->xf_on || t->eng_req != t->engine) {
         if (!t->xf_on) {
             for (i = 0; i < NVOICE; i++)
@@ -561,6 +596,12 @@ static void engine_block(track_t *t)
         {
             uint32_t n = t->xp_n;
             t->xp_n = 0;
+            if (snd_cap == me) {
+                snd_cap = 0;
+                for (i = 0; i < snd_n; i++)
+                    if (snd_held(t, snd_note[i]))
+                        trk_note_on(t, snd_note[i], snd_vel);
+            }
             for (i = 0; i < n; i++)
                 trk_note_on(t, t->xp_note[i], t->xp_vel[i]);
         }

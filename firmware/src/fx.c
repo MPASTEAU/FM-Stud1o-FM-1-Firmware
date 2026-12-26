@@ -1632,6 +1632,70 @@ static void c1_mst(uint32_t n) { mst_chain(1, mix_r, n); }   /* the MASTER chain
 #define C1_HAND 40u
 #endif
 static uint32_t c1_split, c1_age;
+#ifdef C1_TICKS
+/* (Dah) before a block: the notes that just started are counted in the parts' costs (each a voice of its engine's: the
+ * last block's cost knows nothing of them), so the split is right from their first block, not the half after; and when
+ * all of it would not fit in the block's time, the quietest tails go now: a beat where every track strikes over the notes
+ * before ran late (a click), the overload shed coming two halves too late. VT: a voice's cost, TIMER4 ticks a block, both
+ * cores running (the console's bench, x 1.2). mix_rest: what a block takes besides its parts */
+#define MIX_FIT (24000000u / 1000u * CTL * 1000u / 44118u * 87u / 100u)
+static const uint16_t VT[NENGINES] = {500, 840, 465, 325, 495, 900, 775, 705, 480, 1380, 840, 535, 840,
+#if FELUCCA_SLICE
+                                      500,
+#endif
+#if FELUCCA_GROWL
+                                      600
+#endif
+};
+static uint8_t mix_nv[NTRK];                            /* the voices each part's cost was measured with */
+static uint16_t mix_rest;
+static uint32_t mix_pt;                                 /* this block's parts, both cores done: ticks (audio.c) */
+static uint32_t mix_lo;                                 /* the busier core's share, as the split leaves it */
+static uint32_t mix_split(void);
+static uint32_t mix_busy(const track_t *t)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < NVOICE; i++)
+        n += t->v[i].active;
+    return n;
+}
+static __attribute__((noinline)) uint32_t mix_plan(void)
+{
+    uint32_t i, j, k, m, chg = 0;
+    for (i = 0; i < trk_count(); i++) {
+        uint32_t n = mix_busy(&trk[i]);
+        if (n > mix_nv[i])
+            part_cost[i] = (uint16_t)(part_cost[i] + (n - mix_nv[i]) * VT[trk[i].engine % NENGINES]);
+        chg |= n > mix_nv[i];
+        mix_nv[i] = (uint8_t)n;
+    }
+    if (chg)
+        c1_age = 0;
+    m = mix_split();
+    for (k = 0; chg && k < 12u && mix_lo + mix_rest > MIX_FIT; k++) {
+        voice_t *best = 0;
+        int32_t lv = 12000;                             /* (a tail louder than that stays: heard going) */
+        for (i = 0, j = 0; i < NPART * NVOICE; i++) {
+            voice_t *v = &trk[i / NVOICE].v[i % NVOICE];
+            if (v->active && !v->gate && v->stage == 3u && !ENGINES[trk[i / NVOICE].engine]->oneshot && v->env_out < lv)
+                best = v, lv = v->env_out, j = i / NVOICE;
+        }
+        if (!best)
+            break;
+        voice_kill(best);
+        i = VT[trk[j].engine % NENGINES];
+        part_cost[j] = (uint16_t)(part_cost[j] > i ? part_cost[j] - i : 0u);
+        c1_age = 0;
+        m = mix_split();
+    }
+    return m;
+}
+#undef C1_SPLIT
+#define C1_SPLIT() mix_plan()
+#define MIX_LO(x) (mix_lo = (x))
+#else
+#define MIX_LO(x) ((void)0)
+#endif
 static uint32_t mix_split(void)
 {
     uint32_t m, i, best = 0, all = 0, lo, a = 0, g = 0;
@@ -1642,6 +1706,7 @@ static uint32_t mix_split(void)
     for (i = 0; i < NPART; i++)
         all += part_cost[i];
     lo = all;
+    MIX_LO(all);
     if (all <= C1_HAND)                                 /* (nothing to gain) */
         return c1_split = 0;
     for (m = 1; m < (1u << NPART); m++) {               /* every split in Gray code order: one part in or
@@ -1658,6 +1723,7 @@ static uint32_t mix_split(void)
             best = g;
         }
     }
+    MIX_LO(lo);
     return c1_split = best;
 }
 #endif
@@ -1692,6 +1758,9 @@ static void mix_block(int32_t *out, uint32_t n)
     if (m && !C1_RUN(c1_parts, m | n << 8))
         m = 0;
     c1_blocks += m != 0;
+#ifdef C1_TICKS
+    mix_pt = C1_TICKS();
+#endif
     for (i = 0; i < trk_count(); i++)                   /* (the project's tracks only) */
         if (!(m >> i & 1u)) {
             mix_part_c(&trk[i], n, &mx[0]);
@@ -1709,6 +1778,9 @@ static void mix_block(int32_t *out, uint32_t n)
             send_r[i] += sm->v[i];
         }
     }
+#ifdef C1_TICKS
+    mix_pt = C1_TICKS() - mix_pt;
+#endif
     for (i = 0; i < NPART; i++)                         /* the LFOs' blocks, part by part (voice.c) */
         track_lfo_end(&trk[i]);
 #else

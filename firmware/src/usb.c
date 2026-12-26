@@ -122,6 +122,7 @@ static struct {
 } uac;
 #if FELUCCA_UAC_48K
 #include "uac_fir.h"
+_Static_assert(UAC_FIR_N % 4u == 0u, "uac_tap48: four taps a turn");
 /* the resampler's input history: the last 32 frames, written twice so a window of UAC_FIR_N never wraps */
 #define RS_H 32u
 _Static_assert(RS_H >= UAC_FIR_N && (RS_H & (RS_H - 1u)) == 0, "the history holds a window");
@@ -1100,17 +1101,27 @@ static __attribute__((noinline)) void uac_tap48(const int32_t *out, uint32_t n)
             int32_t yl, yr;
             if (ph < UAC_FIR_L / 2u) {
                 const int32_t *c = UAC_FIR[ph];
-                for (j = UAC_FIR_N; j; j--, x++) {
-                    int32_t t = *c++;
-                    al += (int64_t)t * x[0];
-                    ar += (int64_t)t * x[2u * RS_H];
+                for (j = UAC_FIR_N / 4u; j; j--, x += 4, c += 4) {   /* (four a turn) */
+                    al += (int64_t)c[0] * x[0];
+                    ar += (int64_t)c[0] * x[2u * RS_H + 0u];
+                    al += (int64_t)c[1] * x[1];
+                    ar += (int64_t)c[1] * x[2u * RS_H + 1u];
+                    al += (int64_t)c[2] * x[2];
+                    ar += (int64_t)c[2] * x[2u * RS_H + 2u];
+                    al += (int64_t)c[3] * x[3];
+                    ar += (int64_t)c[3] * x[2u * RS_H + 3u];
                 }
             } else {
                 const int32_t *c = &UAC_FIR[UAC_FIR_L - 1u - ph][UAC_FIR_N - 1u];
-                for (j = UAC_FIR_N; j; j--, x++) {
-                    int32_t t = *c--;
-                    al += (int64_t)t * x[0];
-                    ar += (int64_t)t * x[2u * RS_H];
+                for (j = UAC_FIR_N / 4u; j; j--, x += 4, c -= 4) {   /* (four a turn) */
+                    al += (int64_t)c[0] * x[0];
+                    ar += (int64_t)c[0] * x[2u * RS_H + 0u];
+                    al += (int64_t)c[-1] * x[1];
+                    ar += (int64_t)c[-1] * x[2u * RS_H + 1u];
+                    al += (int64_t)c[-2] * x[2];
+                    ar += (int64_t)c[-2] * x[2u * RS_H + 2u];
+                    al += (int64_t)c[-3] * x[3];
+                    ar += (int64_t)c[-3] * x[2u * RS_H + 3u];
                 }
             }
             yl = uac_s16((int32_t)((al + (1 << (UAC_FIR_Q - 1))) >> UAC_FIR_Q));
