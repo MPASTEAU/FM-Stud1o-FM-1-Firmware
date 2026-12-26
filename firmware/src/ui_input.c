@@ -255,6 +255,10 @@ static uint32_t play_leds(void)
             }
         m |= hit << k;
     }
+    for (i = trk_index(t), k = 0; sus_any(i) && k < 27u; k++) {   /* (Dah) SUSTAIN: the keys latched */
+        note = kb_map(t, k);
+        m |= (uint32_t)(note < 128u && sus_bit(SUS_ROOT(i), note)) << k;
+    }
     return m | midi_leds(t);
 }
 

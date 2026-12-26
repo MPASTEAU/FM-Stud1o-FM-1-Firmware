@@ -1072,9 +1072,108 @@ static int fine_len(void)
                  fine_at(&motion, 0, 6) == 3u);   /* (fast: the first detent of a turn a tenth, then a step each) */
 }
 
+/* (Dah) SUSTAIN: ARP OFF, ARP 2 HOLD ON: a key latches its note, pressed again lets it go; another track picked,
+ * the latched ones keep sounding; HOLD off: all let go */
+static uint32_t trk_gates(uint32_t p)
+{
+    uint32_t i, n = 0;
+    for (i = 0; i < NVOICE; i++)
+        n += trk[p].v[i].gate != 0;
+    return n;
+}
+static int sustain(void)
+{
+    int bad = 0, ok;
+    ui_power_on();
+    song.playing = 0;
+    track_select(0); frame();
+    set_engine(0);
+    TSEL->p[P_AMODE] = 0;
+    TSEL->p[P_AHOLD] = 1;
+    TSEL->p[P_VOICE] = V_POLY;
+    go_home(); frame(); blocks(20);
+    key_down(white(3)); frame(); key_up(white(3)); frame(); blocks(4);
+    ok = trk_gates(0) == 1u;
+    key_down(white(5)); frame(); key_up(white(5)); frame(); blocks(4);
+    ok &= trk_gates(0) == 2u;
+    key_down(white(3)); frame(); key_up(white(3)); frame(); blocks(4);
+    ok &= trk_gates(0) == 1u;
+    ok &= (play_leds() >> white(5) & 1u) && !(play_leds() >> white(3) & 1u);
+    bad += check("SUSTAIN (ARP OFF, HOLD ON): a key latches, again lets go", ok);
+    track_select(1); frame();
+    trk[1].p[P_AMODE] = trk[1].p[P_AHOLD] = 0;
+    key_down(white(1)); frame(); blocks(2);
+    ok = trk_gates(0) == 1u && trk_gates(1) >= 1u;
+    key_up(white(1)); frame(); blocks(2);
+    ok &= trk_gates(0) == 1u && trk_gates(1) == 0u;
+    trk[0].p[P_AHOLD] = 0; blocks(2); frame();
+    ok &= trk_gates(0) == 0u;
+    bad += check("SUSTAIN: another track plays, the latched note keeps on; HOLD off lets it go", ok);
+    track_select(0); frame();
+    {   /* MIDI IN, ROUT SEL: a key latches on the track selected, another track picked keeps it, again lets go */
+        int16_t r0 = song.g[G_ROUTE];
+        song.g[G_ROUTE] = ROUTE_SEL; blocks(2);
+        TSEL->p[P_AHOLD] = 1;
+        midi_note_event(0, 60, 100); blocks(2); midi_note_event(0, 60, 0); blocks(2);
+        ok = trk_gates(0) == 1u && !midi_owners[0];
+        track_select(1); frame(); blocks(2);
+        midi_note_event(0, 60, 100); blocks(2);
+        ok &= trk_gates(0) == 1u && trk_gates(1) >= 1u;
+        midi_note_event(0, 60, 0); blocks(2);
+        ok &= trk_gates(0) == 1u && !trk_gates(1);
+        track_select(0); frame(); blocks(2);
+        midi_note_event(0, 60, 100); midi_note_event(0, 60, 0); blocks(2);
+        ok &= !trk_gates(0);
+        /* the ARP on: HOLD keeps its notes over another track picked too */
+        TSEL->p[P_AMODE] = 1; blocks(2);
+        midi_note_event(0, 60, 100); blocks(2); midi_note_event(0, 60, 0); blocks(2);
+        track_select(1); frame(); blocks(2);
+        ok &= trk[0].nheld == 1u;
+        track_select(0); frame();
+        TSEL->p[P_AMODE] = TSEL->p[P_AHOLD] = 0; blocks(2);
+        ok &= !trk[0].nheld && !trk_gates(0);
+        song.g[G_ROUTE] = r0; blocks(2);
+        bad += check("SUSTAIN: MIDI IN with ROUT SEL latches too, kept over another track; the ARP's HOLD as well", ok);
+    }
+    {   /* two chords that share notes, in every VOIC: the first let go leaves the second whole; a mono track */
+        uint32_t two, one, a;
+        uint8_t w[16];
+        int32_t vc;
+        ok = 1;
+        TSEL->p[P_AHOLD] = 1;
+        TSEL->p[P_CHRD] = 2;
+        for (vc = TP[P_VOIC].min; vc <= TP[P_VOIC].max; vc++) {
+            TSEL->p[P_VOIC] = (int16_t)vc;
+            key_down(white(6)); key_up(white(6)); blocks(2);
+            one = trk_gates(0);
+            memcpy(w, SUS_BITS(0), sizeof w);
+            key_down(white(4)); key_up(white(4)); blocks(2);
+            two = trk_gates(0);
+            ok &= one > 1u && two > one;
+            for (a = 0; a < 16u; a++)
+                ok &= (SUS_BITS(0)[a] & w[a]) == w[a];
+            key_down(white(4)); key_up(white(4)); blocks(2);
+            ok &= trk_gates(0) == one && !memcmp(w, SUS_BITS(0), sizeof w);
+            key_down(white(6)); key_up(white(6)); blocks(2);
+            ok &= !trk_gates(0) && !sus_any(0);
+        }
+        TSEL->p[P_VOIC] = TP[P_VOIC].def;
+        TSEL->p[P_CHRD] = 0;
+        TSEL->p[P_VOICE] = V_MONO;
+        key_down(white(4)); key_up(white(4)); blocks(2);
+        ok &= trk_gates(0) == 1u;
+        TSEL->p[P_AMODE] = 1; blocks(2);
+        ok &= !sus_any(0) && !TSEL->nheld;
+        TSEL->p[P_AMODE] = TSEL->p[P_AHOLD] = 0;
+        blocks(4);
+        bad += check("SUSTAIN: two chords sharing notes, MONO; the ARP on lets go", ok);
+    }
+    return bad;
+}
+
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }

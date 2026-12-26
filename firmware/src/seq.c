@@ -168,6 +168,21 @@ static uint32_t kb_map(const track_t *t, uint32_t k)
 
 #include "chord.c"
 
+/* (Dah) SUSTAIN: ARP OFF and ARP 2's HOLD ON: a key pressed latches its notes, pressed again lets them go; its release
+ * nothing. Per track: another track picked, these keep sounding, until HOLD is off or the ARP on (sus_off). Two masks,
+ * a bit a note: the keys' notes latched, and every note they sound (their chords). No memory of their own: the lists of
+ * the ARP's held notes (held, held_key), which it leaves empty (nheld 0) while OFF; sus_act: the tracks where they are
+ * masks */
+static uint8_t sus_act __attribute__((section(".pool")));
+#define SUS_ROOT(i) (trk[i].held)
+#define SUS_BITS(i) (held_key[i])
+_Static_assert(sizeof trk[0].held == 16u && sizeof held_key[0] == 16u, "SUSTAIN: 128 notes, a bit each");
+static int sus_bit(const uint8_t *m, uint32_t n) { return m[n >> 3 & 15u] >> (n & 7u) & 1; }
+static int sus_any(uint32_t i) { return sus_act >> i & 1; }
+static int sus_on(const track_t *t) { return t->p[P_AHOLD] && !t->p[P_AMODE] && !drum_track(t); }
+static int sus_held(uint32_t i, uint32_t n) { return sus_any(i) && sus_bit(SUS_BITS(i), n); }
+static void sus_forget(uint32_t i);
+
 /* ------------------------------------------------------------- arp --- */
 static void arp_add(track_t *t, uint32_t note)
 {
@@ -1183,12 +1198,73 @@ static __attribute__((noinline)) void match_rechord(track_t *t)
     }
 }
 
+static void sus_forget(uint32_t i) { sus_act &= (uint8_t)~(1u << i); }   /* (its notes ended otherwise: panic, all notes
+                                                     * off) */
+/* track t's latched notes become want[]: those gone let go, the new ones start */
+static void sus_set(track_t *t, const uint8_t *want, uint32_t vel, int mout)   /* mout 0: MIDI IN's, its note-ons not echoed */
+{
+    uint32_t i = trk_index(t), x, mc = trk_midi_ch(i);
+    uint8_t was[16];
+    memcpy(was, SUS_BITS(i), sizeof was);
+    memcpy(SUS_BITS(i), want, sizeof was);
+    for (x = 0; x < 128u; x++)
+        if (sus_bit(was, x) && !sus_bit(want, x) && !midi_local_held(t, x)) {
+            input_off(t, x);
+            midi_out_event(0x08u | (0x80u | mc) << 8 | x << 16);
+        }
+    for (x = 0; x < 128u; x++)
+        if (sus_bit(want, x) && !sus_bit(was, x)) {
+            input_on(t, x, vel);
+            if (mout)
+                midi_out_event(0x09u | (0x90u | mc) << 8 | x << 16 | vel << 24);
+        }
+}
+/* a key of note n pressed: latched or let go, with its chord (a note two latched chords share stays while one is) */
+static __attribute__((noinline)) void sus_key(track_t *t, uint32_t n, uint32_t vel, int mout)
+{
+    uint32_t i = trk_index(t), x, a, m, any = 0;
+    uint8_t out[MATCH_MAX], want[16] = {0};
+    n &= 127u;
+    if (!sus_any(i)) {                              /* (the first: the ARP's old lists) */
+        memset(SUS_ROOT(i), 0, 16);
+        memset(SUS_BITS(i), 0, 16);
+        t->nheld = 0;
+        sus_act |= (uint8_t)(1u << i);
+    }
+    SUS_ROOT(i)[n >> 3] ^= (uint8_t)(1u << (n & 7u));
+    for (a = 1; a <= 128u; a++) {                   /* (n the last: the CHORD page shows its chord) */
+        x = (n + a) & 127u;
+        if (!sus_bit(SUS_ROOT(i), x))
+            continue;
+        any = 1;
+        out[0] = (uint8_t)x;
+        chord_last[i].n = 0;                        /* (VOIC's voice leading: none, each chord always the same notes) */
+        m = t->p[P_CHRD] == CH_MATCH ? 1u : chord_build(t, x, out);   /* (MATCH: the keys' own notes) */
+        while (m--)
+            want[out[m] >> 3 & 15u] |= (uint8_t)(1u << (out[m] & 7u));
+    }
+    sus_set(t, want, vel, mout);
+    if (!any)
+        sus_forget(i);
+}
+static __attribute__((noinline)) void sus_off(track_t *t)
+{
+    static const uint8_t none[16];
+    sus_set(t, none, 0, 0);
+    sus_forget(trk_index(t));
+}
+
 /* key k plays kb_note[k] on track t: its chord (chord.c; the note alone with CHRD OFF). A note another key
  * holds already sounds: it is not started again (nor sent to MIDI OUT); the key keeps its notes */
 static void key_on(uint32_t k, track_t *t)
 {
     uint32_t n, i, mc = trk_midi_ch(trk_index(t)), vel = kb_vel;
     kb_chn[k] = 0;
+    if (sus_on(t)) {                                /* (Dah) SUSTAIN: the key's release does nothing (kb_chn 0) */
+        sus_key(t, kb_note[k], vel, 1);
+        last_note = kb_note[k];
+        return;
+    }
     if (t->p[P_CHRD] == CH_MATCH) {                 /* (Dah) MATCH: the key's note, then the chord of all the keys */
         kb_chord[k][0] = kb_note[k];
         n = 1;
@@ -2220,6 +2296,7 @@ static void events_block(uint32_t n)
             t->nheld = 0;
             t->arp_phys = 0;
             arp_forget(t);
+            sus_forget(i);
         }
         engine_block(t);                              /* engine switch: fade, then switch (voice.c) */
         /* ARP turned off, or HOLD released with no key down: drop the latched chord */
@@ -2230,6 +2307,8 @@ static void events_block(uint32_t n)
             if (t->arp_note)
                 arp_silence(t);
         }
+        if (sus_any(i) && !sus_on(t))
+            sus_off(t);                               /* (Dah) SUSTAIN ended: HOLD off, ARP on */
         t->armp = t->p[P_AMODE];
         t->aholdp = t->p[P_AHOLD];
     }

@@ -131,7 +131,7 @@ static void graph_arp(const track_t *t, uint16_t c)
     uint8_t row[128];
     int32_t top = 6, bot = graph_ht - 6, cw, rh, gate = clamp(t->p[P_AGATE], 1, 127), demo = 0;
     if (!m) {
-        panel_note("ARP OFF", "[K1] MODE", 0);
+        panel_note(t->p[P_AHOLD] ? "SUSTAIN" : "ARP OFF", "[K1] MODE", 0);   /* (Dah: HOLD ON: seq.c sus_on) */
         return;
     }
     len = arp_list(t, list, &cnt);
