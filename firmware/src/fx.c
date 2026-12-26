@@ -67,7 +67,11 @@ _Static_assert(sizeof rev_comb / 2u >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (S
  * bus (mono) gets left + right, rev_side left - right, which mix_block adds to the left and takes from the
  * right (rev_side_mix). Back to 44.1 kHz between samples. Rounding: a loud line's gain rounds to the nearest
  * (the tail decays as it should), a quiet one's towards zero (it ends in exact silence: no limit cycle), and
- * the low-passes keep their steps' remainders (no offset). */
+ * the low-passes keep their steps' remainders (no offset). (Dah) The lines' 16 bits hold the reverb 2^e times larger
+ * (hl.e 0 .. HL_EMAX): their roundings, gathered for the tail's seconds, were a hiss of about -75 dBFS under any note,
+ * however quiet. A quiet one runs at 2^3 (-18 dB of it); a loud mix halves it all before it would clip, down to 2^0
+ * (as it always was); quiet again for a while under a note, doubled again
+ * (hall_scale: every line, a fraction of a block's time); a tail alone keeps its scale: it dies away as it always did. */
 #define HL_NL 8u                         /* lines */
 #define HL_NAP 2u                        /* diffusers */
 #define HL_NC (CTL / 2u)                 /* a block at half the rate */
@@ -75,6 +79,9 @@ _Static_assert(sizeof rev_comb / 2u >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (S
 #define HL_LPM 0x69u                     /* the lines with a low-pass */
 #define HL_KD(d) (32767 - (d) * 180)     /* its coefficient (Q15) for DAMP d: none at 0 .. ~1 kHz at 127 */
 #define HL_LOUD 32                       /* a line this loud (two samples' sum) rounds its gain to the nearest */
+#define HL_EMAX 3u
+#define HL_HOT 16384                     /* a line's sample at this: the scale halved; all under HL_HOT / 4: doubled .. */
+#define HL_UP 200u                       /* .. after as many blocks (~0.15 s) */
 #define HL_OUT 4                         /* the outputs' gain: the level of ROOM's tail */
 static const uint16_t HL_LEN[HL_NL] = {467, 509, 547, 593, 631, 673, 709, 743};   /* (+1 each: the mirror) */
 static const uint16_t HL_AP[HL_NAP] = {131, 307};
@@ -91,6 +98,7 @@ static struct {                          /* HALL's state (in the pool: no .bss) 
     uint32_t ph;                         /* the taps' drift */
     uint8_t side;                        /* sd holds this block's stereo difference (HALL running) */
     uint8_t q;                           /* blocks in a row that wrote nothing but 0 into the lines and diffusers */
+    uint8_t e, up;                       /* (Dah) the lines' scale 2^e; blocks in a row quiet enough for the next one */
     int32_t nz;                          /* (this block's writes ORed: 0 none) */
     int32_t sd[CTL];                     /* the block's left minus right (mix_block: rev_side_mix) */
     int32_t bx[HL_NC], l[HL_NC], r[HL_NC];   /* the block at half the rate: the diffused send, left, right */
@@ -190,6 +198,9 @@ static volatile uint8_t fx_usb_fixed;
 #define MASTER_FULL 4096                /* main.c: the MASTER knob's top, Q12 */
 /* the MASTER pot (ADC 0..1023, smoothed in main.c) to its level, square law: 0 .. 4088 (Q12) */
 static inline uint32_t master_of_pot(uint32_t k10) { return (k10 * k10) >> 8; }
+/* x * g >> 12 with no 32-bit overflow for a loud mix: x's two low bits taken apart, not dropped (dropped, each track and
+ * the master rounded to 4 steps of 16 bits: a hiss of its own under every note, 3..9 dB over this one) */
+static inline int32_t gain12(int32_t x, int32_t g) { return (((x >> 2) * g) >> 10) + (((x & 3) * g) >> 12); }
 static __attribute__((noinline)) void usb_fixed_dac(int32_t *out, uint32_t n)   /* audio ISR, after uac_tap */
 {
     uint32_t i;
@@ -524,28 +535,66 @@ static int hall_still(const int32_t *rev_in)
     hl.side = 0;
     return 1;
 }
+/* the scale to 2^e: all it holds moved by as much (down: towards zero, as a tail's roundings) */
+static __attribute__((noinline)) void hall_scale(uint32_t e)
+{
+    int32_t up = (int32_t)e - hl.e;
+    uint32_t i, sh = (uint32_t)(up < 0 ? -up : up), n;
+    int16_t *b = rev_comb;
+    if (up > 0) {
+        for (n = 0; n < 2u; n++, b = rev_ap)
+            for (i = 0; i < (n ? sizeof rev_u.ap : sizeof rev_comb) / 2u; i++)
+                b[i] = (int16_t)(b[i] * (1 << sh));
+        for (i = 0; i < HL_NL; i++)
+            hl.lp[i] *= 1 << sh;
+        hl.hp *= 1 << sh;
+    } else {
+        for (n = 0; n < 2u; n++, b = rev_ap)
+            for (i = 0; i < (n ? sizeof rev_u.ap : sizeof rev_comb) / 2u; i++)
+                b[i] = (int16_t)sh_tz(b[i], sh);
+        for (i = 0; i < HL_NL; i++)
+            hl.lp[i] = sh_tz(hl.lp[i], sh);
+        hl.hp = sh_tz(hl.hp, sh);
+    }
+    hl.e = (uint8_t)e;
+    hl.up = 0;
+}
 static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
     int16_t *b = rev_comb, *a = rev_ap;
     uint32_t i, k, s, m, d;
     int32_t kd = HL_KD(song.g[G_RDAMP]);
-    int32_t xp = hl.x, hp = hl.hp, he = hl.he, mp = hl.m, sp = hl.s;
+    int32_t xp = hl.x, hp, he = hl.he, mp = hl.m, sp = hl.s, pk = 0, e, rn, fed;
     (void)n;
     if (hl.sz != song.g[G_RSIZE] + 1)
         hall_gains(song.g[G_RSIZE]);
-    if (FX_SKIP && hl.q >= HL_QUIET && !(xp | hp | mp | sp) && hall_still(rev_in))
+    if (FX_SKIP && hl.q >= HL_QUIET && !(xp | hl.hp | mp | sp) && hall_still(rev_in))
         return;                                         /* (silent: what it would give, nothing) */
+    e = hl.e;
+    hp = hl.hp;
     hl.nz = 0;
     for (i = 0; i < HL_NC; i++) {
         int32_t x = (xp + 2 * rev_in[2u * i] + rev_in[2u * i + 1u]) >> 2, v;   /* every other sample, 1 2 1 */
         xp = rev_in[2u * i + 1u];
-        x = mulq15(clamp(x, -262143, 262143), 2580);    /* (ROOM's level) */
+        x = mulq15(clamp(x, -262143, 262143) << e, 2580);   /* (ROOM's level, at the lines' scale) */
         v = x - hp + he;                                /* the low cut, its step's remainder kept */
         he = v & 31;
         hp += v >> 5;
-        hl.bx[i] = x - hp;
+        hl.bx[i] = x -= hp;
+        pk |= x ^ (x >> 31);
     }
     hl.x = xp, hl.hp = hp, hl.he = he;
+    fed = pk != 0;
+    if (e && pk >= HL_HOT / 2) {                        /* (Dah) a loud send: the scale it fits in, before it goes in */
+        for (k = (uint32_t)e; k && pk >= HL_HOT / 2; k--)
+            pk >>= 1;
+        for (i = 0; i < HL_NC; i++)
+            hl.bx[i] >>= (uint32_t)e - k;
+        hall_scale(k);
+        e = (int32_t)k;
+    }
+    rn = (1 << e) >> 1;
+    pk = 0;
     for (k = 0; k < HL_NAP; k++) {                      /* the diffusers */
         d = hl.d[k];
         HL_RUNS(d, HL_AP[k], m, s, hall_ap(a + d, HL_APG[k], hl.bx + s, m));
@@ -595,6 +644,9 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         hl.y[6][i] = (int16_t)clamp(2 * p5 + y6 - y0 + x, -32768, 32767);
         hl.y[7][i] = (int16_t)clamp(2 * p6 + y7 - y0 - x, -32768, 32767);
         hl.nz |= hl.y[0][i] | hl.y[1][i] | hl.y[2][i] | hl.y[3][i] | hl.y[4][i] | hl.y[5][i] | hl.y[6][i] | hl.y[7][i];
+        if (i & 1u)                                     /* (their peak's bits: every other sample is enough) */
+            pk |= (hl.y[0][i] ^ (hl.y[0][i] >> 15)) | (hl.y[1][i] ^ (hl.y[1][i] >> 15)) | (hl.y[3][i] ^ (hl.y[3][i] >> 15)) |
+                  (hl.y[4][i] ^ (hl.y[4][i] >> 15)) | (hl.y[6][i] ^ (hl.y[6][i] >> 15)) | (hl.y[7][i] ^ (hl.y[7][i] >> 15));
     }
     hl.q = hl.nz ? 0u : hl.q < 255u ? hl.q + 1u : 255u;
     b = rev_comb;
@@ -605,7 +657,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         b += HL_LEN[k] + 1u;
     }
     for (i = 0; i < HL_NC; i++) {                       /* back to 44.1 kHz, between samples */
-        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT, ss = (hl.l[i] - hl.r[i]) * HL_OUT;
+        int32_t mm = ((hl.l[i] + hl.r[i]) * HL_OUT + rn) >> e, ss = ((hl.l[i] - hl.r[i]) * HL_OUT + rn) >> e;
         out[2u * i] += (mp + mm) >> 1;
         out[2u * i + 1u] += mm;
         rev_side[2u * i] = (sp + ss) >> 1;
@@ -615,6 +667,11 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
     }
     hl.m = mp, hl.s = sp;
     hl.side = 1;
+    hl.up = (uint8_t)(fed && pk < HL_HOT / 4 && e < (int32_t)HL_EMAX ? hl.up + 1u : 0u);
+    if (pk >= HL_HOT && hl.e)
+        hall_scale(hl.e - 1u);
+    else if (hl.up >= HL_UP)
+        hall_scale(hl.e + 1u);
 }
 
 /* a section with CUT started (song_chain.c chain_cut): the reverb and delay emptied at the next fx_buses */
@@ -634,6 +691,8 @@ static void rev_clear(void)
         hl.lp[i] = hl.le[i] = 0;
     fx.sp_lp = fx.sp_hp = fx.sp_he = 0;
     hl.x = hl.m = hl.s = hl.hp = hl.he = 0;
+    hl.e = HL_EMAX;                                     /* (from silence: the finest) */
+    hl.up = 0;
 }
 
 #if FELUCCA_CPU2
@@ -1154,7 +1213,7 @@ static __attribute__((noinline)) void send_tap(const track_t *t, const int32_t *
             continue;
         xm = 0x7FFFFFFF / (g[j] | 1);
         for (i = 0; i < n; i++)
-            bus[i] += mulq15(clamp(((b[i] >> 2) * lvl) >> 10, -xm, xm), g[j]);
+            bus[i] += mulq15(clamp(gain12(b[i], lvl), -xm, xm), g[j]);
     }
 }
 static int trk_silenced(const track_t *t);              /* (below: MUTE, SOLO) */
@@ -1212,7 +1271,7 @@ static __attribute__((noinline)) void mix_spread(track_t *t, int32_t *b, uint32_
     if (((pf.mute >> (t - trk)) & 1u) || trk_silenced(t) || pf.mg[(t - trk) % NTRK] != 32768)
         perf_mute_sd((uint32_t)(t - trk), b, d, n);     /* (Dah: MUTE and SOLO's too: their ramp) */
     for (i = 0; i < n; i++) {
-        int32_t x = ((b[i] >> 2) * lvl) >> 10, a = x < 0 ? -x : x, y = ((d[i] >> 2) * lvl) >> 10;
+        int32_t x = gain12(b[i], lvl), a = x < 0 ? -x : x, y = gain12(d[i], lvl);
         int32_t xs = clamp(x, -xmax, xmax);
         if (a > pk)
             pk = a;
@@ -1431,7 +1490,7 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
         xmax = (c | d | r) ? 0x7FFFFFFF / ((xmax > r ? xmax : r) | 1) : 0;   /* sends: loud chords at a high LEVEL */
         if (!(c | d | r))                               /* (Dah) no send: the dry sums only, no clamp, no tests */
             for (i = 0; i < n; i++) {
-                int32_t x = ((b[i] >> 2) * lvl) >> 10, a = x < 0 ? -x : x;
+                int32_t x = gain12(b[i], lvl), a = x < 0 ? -x : x;
                 if (a > pk)
                     pk = a;
                 SM(l)[i] += (x * gl) >> 12;
@@ -1439,7 +1498,7 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
             }
         else
         for (i = 0; i < n; i++) {
-            int32_t x = ((b[i] >> 2) * lvl) >> 10, a = x < 0 ? -x : x;   /* pre-shift: 8 loud voices */
+            int32_t x = gain12(b[i], lvl), a = x < 0 ? -x : x;   /* pre-shift: 8 loud voices */
             int32_t xs = clamp(x, -xmax, xmax);         /* sends: mulq15 would overflow */
             if (a > pk)
                 pk = a;
@@ -1471,7 +1530,7 @@ static volatile uint8_t scope_mix;
 static __attribute__((noinline)) void scope_take_mix(uint32_t n)
 {
     uint32_t i;
-    for (i = 1; i < n; i += 2u)                         /* (((x >> 2) * MASTER_FULL) >> 10 is x) */
+    for (i = 1; i < n; i += 2u)                         /* (gain12 at MASTER_FULL is x) */
         scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)clamp(mix_l[i] + wet[i], -32767, 32767);
 }
 
@@ -1481,8 +1540,8 @@ static __attribute__((noinline)) void perf_master(int32_t *out, uint32_t n)
     uint32_t i;
     int32_t mg = fx_usb_fixed ? MASTER_FULL : (int32_t)song.master_q12;   /* (USB LEVEL FIXED: MASTER after) */
     for (i = 0; i < n; i++) {
-        mix_l[i] = (((mix_l[i] + wet[i]) >> 2) * mg) >> 10;
-        mix_r[i] = (((mix_r[i] + wet[i]) >> 2) * mg) >> 10;
+        mix_l[i] = gain12(mix_l[i] + wet[i], mg);
+        mix_r[i] = gain12(mix_r[i] + wet[i], mg);
     }
     perf_block(mix_l, mix_r, n);
     for (i = 0; i < n; i++) {
@@ -1591,7 +1650,7 @@ static __attribute__((noinline)) int out_still(uint32_t n, int32_t mg)
 {
     uint32_t i;
     int32_t l = mix_l[0] + wet[0], r = mix_r[0] + wet[0], a;
-    a = dc_l - ((((l >> 2) * mg) >> 10) << 6) | (dc_r - ((((r >> 2) * mg) >> 10) << 6));
+    a = dc_l - (gain12(l, mg) << 6) | (dc_r - (gain12(r, mg) << 6));
     if (fx_lowcut)
         return 0;                                       /* (LOWCUT, BASS+: their states not checked, run) */
     for (i = 1; i < n && !a; i++)
@@ -1688,8 +1747,8 @@ static void mix_block(int32_t *out, uint32_t n)
         return;
     }
     for (i = 0; i < n; i++) {
-        int32_t l = (((mix_l[i] + wet[i]) >> 2) * mg) >> 10;
-        int32_t r = (((mix_r[i] + wet[i]) >> 2) * mg) >> 10;
+        int32_t l = gain12(mix_l[i] + wet[i], mg);
+        int32_t r = gain12(mix_r[i] + wet[i], mg);
         master_out(&l, &r);
         out[2u * i] = l;
         out[2u * i + 1u] = r;
