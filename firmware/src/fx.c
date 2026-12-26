@@ -1638,7 +1638,7 @@ static uint32_t c1_split, c1_age;
  * all of it would not fit in the block's time, the quietest tails go now: a beat where every track strikes over the notes
  * before ran late (a click), the overload shed coming two halves too late. VT: a voice's cost, TIMER4 ticks a block, both
  * cores running (the console's bench, x 1.2). mix_rest: what a block takes besides its parts */
-#define MIX_FIT (24000000u / 1000u * CTL * 1000u / 44118u * 87u / 100u)
+#define MIX_FIT (24000000u / 1000u * CTL * 1000u / 44118u * 115u / 100u)   /* (over it: a half ahead takes the rest, audio.c) */
 static const uint16_t VT[NENGINES] = {500, 840, 465, 325, 495, 900, 775, 705, 480, 1380, 840, 535, 840,
 #if FELUCCA_SLICE
                                       500,

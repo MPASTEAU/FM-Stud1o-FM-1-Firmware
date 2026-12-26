@@ -4,7 +4,8 @@
  * Code + constants execute in place from XIP (app.bin offset 0 = 0x02000120).
  * 0x01C00000..0x01C06000 holds .ram_text (code that must run while the flash
  * is busy: the flash driver; then .fast_text, the audio's hottest loops, tools/build.py FAST), then
- * .c1_text (the second core's waiting loop, hal/fm1_cpu1.h: an idle core 1 never fetches from the flash); 0x01C06000..0x01C08000 stays for RAM-run debug.
+ * .c1_text (the second core's waiting loop, hal/fm1_cpu1.h: an idle core 1 never fetches from the flash); 0x01C06000..0x01C08000 (XRAM) the audio's block ahead (audio.c), the rest
+ * free.
  * RAM  : .data/.bss (72 KiB): what the audio and key-scan interrupts touch, small variables
  * POOL : big zero-initialised buffers (FX lines, canvases, the parts' engine memory, the main loop's work
  *        buffers), section .pool. The same SRAM: the RAM / POOL boundary only splits the budget (1.5: 96 / 336
@@ -16,6 +17,7 @@ MEMORY
 {
     XIP    (rx)  : ORIGIN = 0x02000120, LENGTH = 0x8DFBC
     RAMTEXT (rwx): ORIGIN = 0x01C00000, LENGTH = 0x6000
+    XRAM   (rw)  : ORIGIN = 0x01C06000, LENGTH = 0x2000
     RAM    (rwx) : ORIGIN = 0x01C08000, LENGTH = 0x12100
     POOL   (rw)  : ORIGIN = 0x01C1A100, LENGTH = 0x59F00
     NOINIT (rw)  : ORIGIN = 0x01C7C000, LENGTH = 0x3D50
@@ -31,6 +33,7 @@ SECTIONS
     _data_load = LOADADDR(.data);
     .bss (NOLOAD) : { _bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); _bss_end = .; } > RAM
     .pool (NOLOAD) : { _pool_start = .; *(.pool*) . = ALIGN(4); _pool_end = .; } > POOL
+    .xram (NOLOAD) : { *(.xram*) } > XRAM
     .noinit (NOLOAD) : { *(.noinit*) } > NOINIT
     _guard0 = 0x01C74000; _ustack_lo = 0x01C74100; _ustack_top = 0x01C7A000;
     _guard1 = 0x01C7A000; _sstack_lo = 0x01C7A100; _sstack_top = 0x01C7C000;

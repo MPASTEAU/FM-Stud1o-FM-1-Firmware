@@ -11,6 +11,15 @@
 #define OUT_SHIFT 7               /* Q15 -> 24-bit, -6 dBFS ceiling (M0f ran clean at -18 dBFS) */
 
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
+/* (Dah) a half rendered ahead: the ISR first hands it to the DMA, then renders the next one here. A step where every track
+ * strikes runs code gone from the flash's cache (up to 0.8 ms of misses: a half took 3.4 ms of its 2.9 now and then, a
+ * click); now it may take up to twice its time and the DMA still gets its half: the ones after catch up. 2.9 ms more
+ * latency (a key: ~7 ms in all). In the RAM the RAM-run debug kept (app.ld XRAM) */
+static int32_t ahead[HALF_WORDS]
+#ifndef __MACH__
+    __attribute__((section(".xram"), aligned(4)))
+#endif
+    ;
 
 /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
 #define DBG_MAGIC 0x44424731u                       /* "DBG1" */
@@ -58,12 +67,12 @@ static __attribute__((noinline)) void prf_half(void)   /* a half's laps into the
 }
 #endif
 
-/* Overload: two halves in a row above 85 % (the render plus TIMER5 nested in it), fade one voice over the
+/* Overload: two halves in a row above 100 % (the render plus TIMER5 nested in it), fade one voice over the
  * next block, and one more each half while it lasts. Keep each part's
  * lowest POLY note and MONO / LEGATO / UNISON lead, as the shared budget does. */
 static volatile uint8_t shed_req;
-static uint8_t shed_over;                              /* bit k: the half k halves ago was over 85 % */
-#define SHED_TICKS ((HALF_FRAMES * 1000000u / FS) * 85u / 100u * FM1_TICKS_PER_US)   /* 85 % of a half */
+static uint8_t shed_over;                              /* bit k: the half k halves ago was over it */
+#define SHED_TICKS ((HALF_FRAMES * 1000000u / FS) * FM1_TICKS_PER_US)   /* a whole half (Dah: 85 % before the one ahead) */
 static uint32_t shed_count;
 
 /* end of a half: all = its ticks, TIMER5 nested in it included -> the render alone in us. The deadline sees
@@ -121,6 +130,20 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
     if (p & FM1_AUDIO_HALF) {
         uint32_t half = fm1_audio_free_half(), b, us;
         int32_t *o = &abuf[half * HALF_WORDS];
+        for (b = 0; b < HALF_WORDS; b++)
+            o[b] = ahead[b];
+        fm1_audio_ack_half();
+        if (fm1_audio_free_half() != half)
+            felucca_dbg.late++;                         /* the DMA was there first: more than a half behind */
+#ifndef __MACH__
+        else {                                          /* .. so far that a half went by without us */
+            static uint8_t last;
+            if (last == half + 1u)
+                felucca_dbg.late++;
+            last = (uint8_t)(half + 1u);
+        }
+#endif
+        o = ahead;
         if (shed_req) {
             shed_req = 0;
             shed_voice();
@@ -133,7 +156,7 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 #endif
         for (b = 0; b < HALF_FRAMES; b += CTL) {
 #ifdef FM1_INPUT_LAT
-            kb_out_tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
+            kb_out_tick = t0 + (2u * HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays (seq.c kb_lat) */
 #endif
 #if FELUCCA_CPU2 && defined(C1_TICKS)
             {                                       /* (what a block takes besides its parts, its worst lately: mix_plan) */
@@ -147,7 +170,6 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
             audio_block(o + 2u * b, CTL);
 #endif
         }
-        fm1_audio_ack_half();
         audio_halves++;
 #if FELUCCA_PROF
         prf_half();
@@ -163,8 +185,6 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
             song.cpu_q8 = load / CPU_AVG;
             audio_cpu_rem = load % CPU_AVG;
         }
-        if (fm1_audio_free_half() != half)
-            felucca_dbg.late++;                         /* the DMA moved on while we rendered */
         felucca_dbg.halves++;
         felucca_dbg.last_us = us;
         if (us > felucca_dbg.max_us)
@@ -179,6 +199,6 @@ static void audio_init(void)                   /* codec and ALNK0 bring-up (fm1_
 {
     uint32_t i;
     for (i = 0; i < 2u * HALF_WORDS; i++)
-        abuf[i] = 0;
+        abuf[i] = ahead[i % HALF_WORDS] = 0;
     fm1_audio_init(abuf, HALF_WORDS, isr_alnk0, 3);
 }
