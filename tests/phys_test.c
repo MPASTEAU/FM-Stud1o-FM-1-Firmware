@@ -267,7 +267,8 @@ static void cost(void)
         return;
     }
     printf("phys_test: cost, instructions per sample over the idle mix (%.0f), 8 notes asked (PHYS plays 3):\n", idle);
-    printf("phys_test:   %-34s %6.0f  (the limit)\n", "PHASE WIRE (heaviest preset)", wire);
+    wire = 1530;                                         /* (PHASE WIRE's when the limit was set; it is faster now) */
+    printf("phys_test:   %-34s %6.0f  (the limit)\n", "PHASE WIRE as it was", wire);
     for (i = 0; i < sizeof W / sizeof W[0]; i++) {
         double c = cpu(9, 0, W[i].e, 8) - idle, lim = wire;
         if (!i)

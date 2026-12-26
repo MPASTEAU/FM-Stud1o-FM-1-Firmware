@@ -373,6 +373,9 @@ static void con_prof(void)
 }
 #endif
 
+#if defined(FELUCCA_BENCH) && FELUCCA_BENCH
+#include "bench.c"
+#endif
 static void con_exec(const char *p)
 {
     if (con_word(&p, "help") || con_word(&p, "?"))
@@ -397,6 +400,10 @@ static void con_exec(const char *p)
 #if FELUCCA_PROF
     else if (con_word(&p, "prof"))
         con_prof();
+#endif
+#if defined(FELUCCA_BENCH) && FELUCCA_BENCH
+    else if (con_word(&p, "bench"))
+        con_bench();
 #endif
     else if (con_word(&p, "memr"))
         con_memr(p);

@@ -116,6 +116,46 @@ static int32_t pd_wave(const pd_t *b, uint32_t ph)
     return pd_cos(pd);
 }
 
+/* pd_wave over the samples from phase *php (32 bits), inc each, to the cycle's end (its last sample's wrap included) or n
+ * -> how many, into o. A loop per wave: the switch once a cycle, not a sample */
+static __attribute__((noinline)) uint32_t pd_run(const pd_t *b, uint32_t *php, uint32_t inc, int32_t *o, uint32_t n)
+{
+    uint32_t p32 = *php, i = 0, j, x = b->x, k0 = b->k0, k1 = b->k1, pk = b->peak;
+#define PD_LOOP(expr) \
+    do {                                                                                                  \
+        uint32_t ph = p32 >> 16;                                                                          \
+        o[i++] = (int32_t)(expr);                                                                         \
+        p32 += inc;                                                                                       \
+    } while (p32 >= inc && i < n)
+    switch (b->w) {
+    case 0: PD_LOOP(ph < x ? (ph * k0) >> 16 : 32768u + (((ph - x) * k1) >> 16)); break;
+    case 1: PD_LOOP(ph < x ? (ph * k0) >> 16 : ph < 32768u ? 32768u :
+                    ph < 32768u + x ? 32768u + (((ph - 32768u) * k1) >> 16) : 65535u); break;
+    case 2: PD_LOOP(ph < x ? (ph * k0) >> 16 : 65535u); break;
+    case 3: PD_LOOP(ph < x ? (ph * k0) >> 16 : ((ph - x) * k1) >> 16); break;
+    case 4: PD_LOOP(ph >= x ? 65535u : ph < pk ? (ph * k0) >> 16 : 32768u + (((ph - pk) * k1) >> 16)); break;
+    default:
+        PD_LOOP(pd_wave(b, ph));
+        *php = p32;
+        return i;
+    }
+#undef PD_LOOP
+    for (j = 0; j < i; j++)
+        o[j] = pd_cos((uint32_t)o[j]);
+    *php = p32;
+    return i;
+}
+/* a line: n samples from *php into o, WAVE and WAVE2 (b[0], b[1]) a cycle each (*tg: which) */
+static void pd_line(const pd_t *b, uint32_t *php, uint32_t inc, int32_t *tg, int32_t *o, uint32_t n)
+{
+    uint32_t i, k;
+    for (i = 0; i < n; i += k) {
+        k = pd_run(&b[*tg & 1], php, inc, o + i, n - i);
+        if (*php < inc)
+            *tg ^= 1;
+    }
+}
+
 /* s[4] at FOLD 0: the last block had no fold (phase_render: a FOLD going on or off crossfades a block) */
 #define PD_UNFOLDED (-2147483647 - 1)
 
@@ -142,9 +182,8 @@ static inline uint32_t pd_fold_gain(uint32_t fold, uint32_t inc)
     return PD_FOLD_G0 + (ext >> 4);
 }
 
-/* the loop: fg 0 (a constant: phase_render's loop, the code as it always was), fg > 0 the fold gain (phase_render_f's
- * own copy: the loop without FOLD gains nothing) */
-static inline __attribute__((always_inline)) void phase_loop(track_t *t, voice_t *v, int32_t *out, uint32_t n,
+/* the block, in passes; fg 0: no FOLD, > 0 its gain */
+static __attribute__((noinline)) void phase_loop(track_t *t, voice_t *v, int32_t *out, uint32_t n,
                                                             const vmod_t *m, uint32_t fg)
 {
     const int16_t *p = t->p;
@@ -156,45 +195,40 @@ static inline __attribute__((always_inline)) void phase_loop(track_t *t, voice_t
                                                                  * compiler makes the loop slower with it) */
     uint32_t ph0 = v->ph[0], ph1 = v->ph[1], ph2 = v->ph[2];
     int32_t tg0 = v->s[0], tg1 = v->s[1];                    /* WAVE / WAVE2 toggles */
-    int32_t fx1 = fg ? v->s[4] : 0, fhp = fg ? v->s[5] : 0;  /* FOLD's DC blocker: the last fold, its output */    pd_t b1, b2;
+    int32_t fx1 = fg ? v->s[4] : 0, fhp = fg ? v->s[5] : 0;  /* FOLD's DC blocker: the last fold, its output */
+    pd_t b[2];
+    int32_t s[CTL], s2[CTL];
     depth = clamp(depth + (m->shape - (64 << 8)), 0, 127 << 8);
     dcw = (uint32_t)depth * 65535u / (127u << 8);
     dcw = (dcw * 56000u) >> 16;                              /* the classic range of the bend */
     inc2 = pitch_inc(clamp(m->pitch16 + d16, 0, 2047));
     inc2 += (uint32_t)((int32_t)(inc2 >> 12) * (rem * 2367 / 16000));
-    pd_setup(&b1, w1, dcw);
-    pd_setup(&b2, w2 ? w2 - 1u : w1, dcw);                   /* WAVE2 (every other cycle) */
-    for (i = 0; i < n; i++) {
-        uint32_t old = ph0;
-        int32_t s;
-        s = pd_wave(tg0 ? &b2 : &b1, ph0 >> 16);
-        ph0 += inc;
-        if (ph0 < old)
-            tg0 ^= 1;
-        if (line2) {
-            uint32_t old2 = ph1;
-            int32_t s2 = pd_wave(tg1 ? &b2 : &b1, ph1 >> 16);
-            ph1 += inc2;
-            if (ph1 < old2)
-                tg1 ^= 1;
-            s = ring ? mulq15(s, s2) : (s + s2) >> 1;     /* both within +-32767 */
-        }
-        if (fg) {   /* sin(pi/2 s gain): full scale x1 is a quarter turn; then a DC blocker (~14 Hz): folding a wave
-                     * that sits off centre (PLS, RING, the RESO windows) moves its DC around */
-            int32_t f = sine_i((uint32_t)(s * (int32_t)fg) << 7);
+    pd_setup(&b[0], w1, dcw);
+    pd_setup(&b[1], w2 ? w2 - 1u : w1, dcw);                  /* WAVE2 (every other cycle) */
+    pd_line(b, &ph0, inc, &tg0, s, n);
+    if (line2) {
+        pd_line(b, &ph1, inc2, &tg1, s2, n);
+        for (i = 0; i < n; i++)
+            s[i] = ring ? mulq15(s[i], s2[i]) : (s[i] + s2[i]) >> 1;   /* both within +-32767 */
+    }
+    if (fg)
+        for (i = 0; i < n; i++) {   /* sin(pi/2 s gain): full scale x1 is a quarter turn; then a DC blocker (~14 Hz):
+                     * folding a wave that sits off centre (PLS, RING, the RESO windows) moves its DC around */
+            int32_t f = sine_i((uint32_t)(s[i] * (int32_t)fg) << 7);
             fhp += f - fx1 - (fhp >> 9);
             fx1 = f;
-            s = fhp;
+            s[i] = fhp;
         }
-        if (sub) {
+    if (sub)
+        for (i = 0; i < n; i++) {
             ph2 += inc >> 1;
-            s += mulq15(osc_sine(ph2), sub);
+            s[i] += mulq15(osc_sine(ph2), sub);
         }
-        if (fg)     /* (the blocker's step of a full-scale swing, +-65534, and SUB's 25400 on it: s x amp would wrap
+    if (fg)         /* (the blocker's step of a full-scale swing, +-65534, and SUB's 25400 on it: s x amp would wrap
                      * 32 bits past 65538; FOLD 0 stays within 58167) */
-            s = clamp(s, -65535, 65535);
-        out[i] += voice_amp(s, m, i) << 1;
-    }
+        for (i = 0; i < n; i++)
+            s[i] = clamp(s[i], -65535, 65535);
+    voice_out(out, s, n, m, 1);
     v->ph[0] = ph0;
     v->ph[1] = ph1;
     v->ph[2] = ph2;

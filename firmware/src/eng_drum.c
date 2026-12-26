@@ -512,15 +512,26 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
         g = drum_drv[tr].g;
         mk = drum_drv[tr].mk;
     }
+    if (g)
+        for (i = 0; i < n; i++)
+            y[i] = (softclip((y[i] * g) >> 12) * mk) >> 15;
     for (i = 0; i < n; i++) {                            /* x1.25 and the knee below, in 32 bits */
-        int32_t s = y[i], o;
-        if (g)
-            s = (softclip((s * g) >> 12) * mk) >> 15;
-        o = (voice_amp(soft_knee(s + (s >> 2), 24000), m, i) << 1) + L->off;
-        L->off -= (L->off >> 8) + (L->off > 0) - (L->off < 0);   /* (~6 ms: a low tail's step, no tick) */
-        out[i] += o;
-        L->last = o;
+        y[i] = soft_knee(y[i] + (y[i] >> 2), 24000);
+        mb[i] = 0;
     }
+    voice_out(mb, y, n, m, 1);
+    if (L->off) {
+        int32_t off = L->off;
+        for (i = 0; i < n; i++) {
+            mb[i] += off;
+            off -= (off >> 8) + (off > 0) - (off < 0);   /* (~6 ms: a low tail's step, no tick) */
+        }
+        L->off = off;
+    }
+    for (i = 0; i < n; i++)
+        out[i] += mb[i];
+    if (n)
+        L->last = mb[n - 1u];
 }
 
 /* the GM drum map, the first C (key 7) is the kick (C2, 36) */

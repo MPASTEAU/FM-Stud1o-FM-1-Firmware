@@ -447,7 +447,7 @@ static void test_cost(void)
     c1 = cost(127);
     printf("fold155: cost: PHASE BRASS 8 voices, the whole mix: FOLD 0 %.0f, FOLD 127 %.0f (%+.1f %%) instructions / sample\n",
            c0, c1, (c1 - c0) * 100 / c0);
-    check("cost: FOLD 127 within 20 % of FOLD 0 on an 8-voice part (the mix included)", c1 < c0 * 1.20);
+    check("cost: FOLD 127 within 30 % of FOLD 0 on an 8-voice part (the mix included; FOLD 0 a third faster now)", c1 < c0 * 1.30);
 }
 
 /* ------------------------------------------------------------------ demo --- */

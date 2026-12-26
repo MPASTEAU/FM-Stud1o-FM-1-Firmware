@@ -36,44 +36,39 @@ static void growl_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     int32_t cut = (p[P_E4] << 8) + m->cutoff + ((v->pitch16 - 60 * 16) >> 1);
     uint32_t cph = v->ph[0], mph = v->ph[1], sph = v->ph[2];
     int32_t ic1 = v->s[0], ic2 = v->s[1], mo = v->s[2];
+    int32_t s[CTL];
     tsvf_t flt;
     tsvf_coef(&flt, clamp(cut, 0, 127 << 8), p[P_E5]);
     if (p[P_E6])
         mk = (int32_t)((16384u << 15) / (uint32_t)softclip((16384 * drv) >> 12));   /* the level kept (Q15) */
     for (i = 0; i < n; i++) {
         uint32_t ph;
-        int32_t s, y, a;
+        int32_t x;
         mo = sine_i(mph + ((uint32_t)mulq15(mo, fb) << 17));
         ph = cph + ((uint32_t)mulq15(mo, idx) << 18);
-        switch (wave) {
-        case 1:
-            s = ph < 0x80000000u ? 24000 : -24000;
-            break;
-        case 2:
-            s = osc_tri(ph);
-            break;
-        case 3:
-            s = sine_i(ph);
-            break;
-        default:
-            s = (int32_t)(ph >> 16) - 32768;
-            s -= s >> 2;
-            break;
-        }
+        if (wave == 0) {
+            x = (int32_t)(ph >> 16) - 32768;
+            x -= x >> 2;
+        } else if (wave == 1u)
+            x = ph < 0x80000000u ? 24000 : -24000;
+        else
+            x = wave == 2u ? osc_tri(ph) : sine_i(ph);
+        s[i] = x;
         cph += inc;
         mph += minc;
-        sph += sinc;
-        if (mk)
-            s = (softclip((s * drv) >> 12) * mk) >> 15;
-        y = tsvf_lp(&flt, s >> 1, &ic1, &ic2);
-        a = y < 0 ? -y : y;                              /* the resonance's peaks into a soft knee (as ANALOG) */
-        if (a > 16000) {
-            a = 16000 + (softclip((a - 16000) * 2) >> 1);
-            y = y < 0 ? -a : a;
-        }
-        s = (y << 1) + (sub ? mulq15(sine_i(sph), sub) : 0);
-        out[i] += voice_amp(s, m, i) << 1;
     }
+    if (mk)
+        for (i = 0; i < n; i++)
+            s[i] = (softclip((s[i] * drv) >> 12) * mk) >> 15;
+    tsvf_run(&flt, s, n, &ic1, &ic2);                   /* (the resonance's peaks into a soft knee, as ANALOG) */
+    if (sub)
+        for (i = 0; i < n; i++) {
+            sph += sinc;
+            s[i] += mulq15(sine_i(sph), sub);
+        }
+    else
+        sph += sinc * n;
+    voice_out(out, s, n, m, 1);
     v->ph[0] = cph;
     v->ph[1] = mph;
     v->ph[2] = sph;

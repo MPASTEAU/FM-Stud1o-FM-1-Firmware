@@ -20,7 +20,7 @@
  * 7. cost: host instructions per sample of the reverb alone (rev_room, rev_spring, rev_hall): SPRING and HALL at
  *    most ROOM + 30 %; and of the whole bus stage (fx_buses), with the device estimate (1.7 % per 100,
  *    drum_test's ratio).
- * HALL (1.2): SPRING (and ROOM <-> SPRING) bit for bit as before HALL (a hash of the old firmware's renders);
+ * HALL (1.2): SPRING (and ROOM <-> SPRING) bit for bit as it is (a hash of its renders);
  *    RT60 against SIZE; DAMP: the decay at 500 Hz and 3 kHz; the corners (as SPRING's) and 27 SIZE x DAMP x
  *    level runs end in exact silence (left and side); no offset after a loud burst; level against ROOM;
  *    stereo (the tail's left / right correlation); echo density, the tail's ringing (resonances that stand out
@@ -323,8 +323,8 @@ static void test_spring_identical(void)
             h = (h ^ (uint32_t)w[i]) * 16777619u;
     }
     xs = x0;
-    snprintf(what, sizeof what, "SPRING (and ROOM <-> SPRING) bit for bit as before HALL: 20 s of sends, hash 0x%08x", h);
-    check(what, h == 0xdd93d2f8u);
+    snprintf(what, sizeof what, "SPRING (and ROOM <-> SPRING) bit for bit as it is: 20 s of sends, hash 0x%08x", h);
+    check(what, h == 0x81edfad2u /* (its line at hl.e's scale since; 0xdd93d2f8 before) */);
     song.g[G_RTYPE] = 0;
     rev_clear();
     fx.rtype = 0;

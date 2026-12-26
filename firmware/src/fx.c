@@ -71,7 +71,7 @@ _Static_assert(sizeof rev_comb / 2u >= SP_LEN && sizeof rev_u.sp / 4u >= 4u * (S
  * (hl.e 0 .. HL_EMAX): their roundings, gathered for the tail's seconds, were a hiss of about -75 dBFS under any note,
  * however quiet. A quiet one runs at 2^3 (-18 dB of it); a loud mix halves it all before it would clip, down to 2^0
  * (as it always was); quiet again for a while under a note, doubled again
- * (hall_scale: every line, a fraction of a block's time); a tail alone keeps its scale: it dies away as it always did. */
+ * (rev_scale: every line, a fraction of a block's time); a tail alone keeps its scale: it dies away as it always did. */
 #define HL_NL 8u                         /* lines */
 #define HL_NAP 2u                        /* diffusers */
 #define HL_NC (CTL / 2u)                 /* a block at half the rate */
@@ -378,7 +378,43 @@ static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *o
     }
 }
 
-/* SPRING (see the top), added to out */
+/* m / 2^sh rounded towards zero (a product that feeds back must not floor: a loop of floors
+ * holds an offset and a little noise for ever) */
+static inline int32_t sh_tz(int32_t m, uint32_t sh) { return (m + ((m >> 31) & ((1 << sh) - 1))) >> sh; }
+/* HALL's and SPRING's scale (hl.e) to 2^e: all the reverb holds moved by as much (down: towards zero, as a tail's
+ * roundings). One runs at a time: the other's states are 0 */
+static __attribute__((noinline)) void rev_scale(uint32_t e)
+{
+    int32_t up = (int32_t)e - hl.e, *q[] = {&hl.hp, &fx.sp_lp, &fx.sp_hp};
+    uint32_t i, sh = (uint32_t)(up < 0 ? -up : up);
+#define RS(v) (up > 0 ? (v) * (1 << sh) : sh_tz(v, sh))
+    for (i = 0; i < sizeof rev_comb / 2u; i++)
+        rev_comb[i] = (int16_t)RS(rev_comb[i]);
+    if (fx.rtype == 1u)
+        for (i = 0; i < sizeof rev_u.sp / 4u; i++)
+            rev_u.sp[i] = RS(rev_u.sp[i]);
+    else
+        for (i = 0; i < sizeof rev_u.ap / 2u; i++)
+            rev_ap[i] = (int16_t)RS(rev_ap[i]);
+    for (i = 0; i < HL_NL; i++)
+        hl.lp[i] = RS(hl.lp[i]);
+    for (i = 0; i < 3u; i++)
+        *q[i] = RS(*q[i]);
+#undef RS
+    hl.e = (uint8_t)e;
+    hl.up = 0;
+}
+/* after a block: pk its lines' peak (its bits), fed: a send came in: the next block's scale */
+static void rev_scale_next(int32_t pk, int fed)
+{
+    hl.up = (uint8_t)(fed && pk < HL_HOT / 4 && hl.e < HL_EMAX ? hl.up + 1u : 0u);
+    if (pk >= HL_HOT && hl.e)
+        rev_scale(hl.e - 1u);
+    else if (hl.up >= HL_UP)
+        rev_scale(hl.e + 1u);
+}
+
+/* SPRING (see the top), added to out; its line at HALL's scale (hl.e: rev_scale) */
 static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
     uint32_t i, k, s = (uint32_t)song.g[G_RSIZE];
@@ -386,7 +422,17 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     int32_t kl = 26000 - song.g[G_RDAMP] * 160;         /* its low-pass: ~9 kHz .. ~1.3 kHz */
     int32_t len = (int32_t)(1323u + ((s * 1323u) >> 7)) << 8, L, L2, L3, f, w;
     int16_t *ln = rev_comb;
-    int32_t *ap = rev_u.sp;
+    int32_t *ap = rev_u.sp, pk = 0, e, rn, fed;
+    for (i = 0; i < n; i++)
+        pk |= rev_in[i] ^ (rev_in[i] >> 31);
+    fed = pk != 0;
+    for (k = hl.e; k && pk >= 65536 >> k; k--)         /* (a loud send: the scale it fits in) */
+        ;
+    if (k < hl.e)
+        rev_scale(k);
+    e = hl.e;
+    rn = (1 << e) >> 1;
+    pk = 0;
     if (!fx.sp_size)
         fx.sp_size = len;
     fx.sp_size += clamp(len - fx.sp_size, -256, 256);   /* SIZE glides (a sample a block at most) */
@@ -398,7 +444,7 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     L3 = (L * 3) >> 2;
     for (i = 0; i < n; i++) {
         uint32_t wp = fx.sp_w, j = (wp & 3u) * (SP_N + 1u);
-        int32_t x = mulq15(rev_in[i], 2580), r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
+        int32_t x = mulq15(rev_in[i] * (1 << e), 2580), r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
         int32_t t0 = ln[(wp - (uint32_t)L2) & SP_MASK], t1 = ln[(wp - (uint32_t)L2 - 1u) & SP_MASK];
         fx.sp_lp += mulq15(r - fx.sp_lp, kl);
         o = fx.sp_lp * g;
@@ -416,15 +462,16 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
             p = o;
             ap[j + k] = x;
         }
-        ln[wp & SP_MASK] = (int16_t)clamp(x, -32768, 32767);
+        x = clamp(x, -32768, 32767);
+        pk |= x ^ (x >> 31);
+        ln[wp & SP_MASK] = (int16_t)x;
         fx.sp_w = (uint16_t)(wp + 1u);
-        out[i] += (t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2;
+        out[i] += ((t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2 + rn) >> e;
     }
+    rev_scale_next(pk, fed);
 }
 
-/* HALL's helpers: m / 2^sh rounded towards zero (a product that feeds back must not floor: a loop of floors
- * holds an offset and a little noise for ever) */
-static inline int32_t sh_tz(int32_t m, uint32_t sh) { return (m + ((m >> 31) & ((1 << sh) - 1))) >> sh; }
+/* HALL's helpers */
 /* 2^-x, x Q16 (0 .. 16): Q15 (32768 at x = 0). 2^-x = 2^u / 2^(i + 1), u = 1 - frac(x); 2^u by a cubic (1e-4) */
 static uint32_t exp2_neg(uint32_t x)
 {
@@ -535,30 +582,6 @@ static int hall_still(const int32_t *rev_in)
     hl.side = 0;
     return 1;
 }
-/* the scale to 2^e: all it holds moved by as much (down: towards zero, as a tail's roundings) */
-static __attribute__((noinline)) void hall_scale(uint32_t e)
-{
-    int32_t up = (int32_t)e - hl.e;
-    uint32_t i, sh = (uint32_t)(up < 0 ? -up : up), n;
-    int16_t *b = rev_comb;
-    if (up > 0) {
-        for (n = 0; n < 2u; n++, b = rev_ap)
-            for (i = 0; i < (n ? sizeof rev_u.ap : sizeof rev_comb) / 2u; i++)
-                b[i] = (int16_t)(b[i] * (1 << sh));
-        for (i = 0; i < HL_NL; i++)
-            hl.lp[i] *= 1 << sh;
-        hl.hp *= 1 << sh;
-    } else {
-        for (n = 0; n < 2u; n++, b = rev_ap)
-            for (i = 0; i < (n ? sizeof rev_u.ap : sizeof rev_comb) / 2u; i++)
-                b[i] = (int16_t)sh_tz(b[i], sh);
-        for (i = 0; i < HL_NL; i++)
-            hl.lp[i] = sh_tz(hl.lp[i], sh);
-        hl.hp = sh_tz(hl.hp, sh);
-    }
-    hl.e = (uint8_t)e;
-    hl.up = 0;
-}
 static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
     int16_t *b = rev_comb, *a = rev_ap;
@@ -590,7 +613,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
             pk >>= 1;
         for (i = 0; i < HL_NC; i++)
             hl.bx[i] >>= (uint32_t)e - k;
-        hall_scale(k);
+        rev_scale(k);
         e = (int32_t)k;
     }
     rn = (1 << e) >> 1;
@@ -667,11 +690,7 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
     }
     hl.m = mp, hl.s = sp;
     hl.side = 1;
-    hl.up = (uint8_t)(fed && pk < HL_HOT / 4 && e < (int32_t)HL_EMAX ? hl.up + 1u : 0u);
-    if (pk >= HL_HOT && hl.e)
-        hall_scale(hl.e - 1u);
-    else if (hl.up >= HL_UP)
-        hall_scale(hl.e + 1u);
+    rev_scale_next(pk, fed);
 }
 
 /* a section with CUT started (song_chain.c chain_cut): the reverb and delay emptied at the next fx_buses */
