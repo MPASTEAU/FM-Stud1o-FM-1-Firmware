@@ -672,6 +672,14 @@ static void live_pat_poll(void)                         /* (main loop) it, once 
         return;
     if (pattern_go_all(live_pat))
         ui_message("MEMORY FULL");
+    else {
+        uint32_t k;
+        fm1_irq_off();
+        for (k = 0; k < NTRK; k++)                      /* (Dah) DRONE: the HOLD tracks with the selected one */
+            if (k != song.sel && sus_on(&trk[k]))
+                pat_sync |= (uint8_t)(1u << k);
+        fm1_irq_on();
+    }
     live_pat = 0;
 }
 static void live_vol(int32_t v)

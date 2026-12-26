@@ -182,6 +182,10 @@ static int sus_any(uint32_t i) { return sus_act >> i & 1; }
 static int sus_on(const track_t *t) { return t->p[P_AHOLD] && !t->p[P_AMODE] && !drum_track(t); }
 static int sus_held(uint32_t i, uint32_t n) { return sus_any(i) && sus_bit(SUS_BITS(i), n); }
 static void sus_forget(uint32_t i);
+static uint8_t sus_end __attribute__((section(".pool")));    /* a track whose pattern changed: its latched notes hand
+                                                     * over to the new pattern's first ones (pstore.c, drone_keep) */
+static uint8_t pat_sync __attribute__((section(".pool")));   /* LIVE: the HOLD tracks that start the new pattern with the
+                                                     * selected track, whatever their LEN (seq_sync) */
 
 /* ------------------------------------------------------------- arp --- */
 static void arp_add(track_t *t, uint32_t note)
@@ -1485,7 +1489,7 @@ static void seq_note_off(track_t *t, uint32_t note)
 {
     if ((seq_arp >> (trk_index(t) & 7u)) & 1u)
         arp_remove(t, note);
-    else
+    else if (!sus_held(trk_index(t), note))           /* (SUSTAIN: latched, it stays) */
         trk_note_off(t, note);
 }
 static void seq_release(track_t *t)
@@ -1628,6 +1632,39 @@ static __attribute__((noinline)) uint32_t seq_goes_on(const track_t *t, const st
     return m;
 }
 static uint32_t seq_fine(const track_t *t, uint32_t idx, uint32_t period, uint32_t gate);
+/* (Dah) DRONE: with ARP 2's HOLD ON (sus_on) a note held into a step that plays it too goes on, no new attack: over the
+ * loop's end, into another pattern or section, between two chords; only what changes is let go and struck. Also a note
+ * latched. Not one that has died away (SUS 0): that strikes. The bit of each of nn's m notes that goes on. The first
+ * step of a pattern just picked takes over from the notes latched (sus_end) */
+static __attribute__((noinline)) uint32_t drone_keep(track_t *t, const uint8_t *nn, uint32_t m, uint32_t held)
+{
+    uint32_t k = trk_index(t), i, j, r = 0, own = ENGINES[eng_idx(t->eng_req)]->ownenv;
+    for (i = 0; i < m; i++) {
+        uint32_t on = (uint32_t)sus_held(k, nn[i]);
+        for (j = 0; held && j < t->seq_n; j++)
+            on |= t->seq_notes[j] == nn[i];
+        for (j = 0; on && j < NVOICE; j++)
+            if (t->v[j].gate && t->v[j].active && t->v[j].note == nn[i] && (own || t->v[j].env > 1 << 19))
+                r |= 1u << i;
+    }
+    if ((sus_end >> k) & 1u) {
+        sus_end &= (uint8_t)~(1u << k);
+        if (sus_any(k)) {
+            sus_forget(k);
+            t->rh_n = 0;                            /* (recorded: in the pattern it was) */
+            for (i = 0; i < 128u; i++) {
+                if (!sus_bit(SUS_BITS(k), i))
+                    continue;
+                for (j = 0; j < m && nn[j] != i; j++)
+                    ;
+                if (j == m)
+                    trk_note_off(t, i);
+                midi_out_event(0x08u | (0x80u | trk_midi_ch(k)) << 8 | i << 16);
+            }
+        }
+    }
+    return r;
+}
 static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint32_t idx, uint32_t period, uint32_t skip)
 {
     uint32_t i, j, gate = period * (uint32_t)t->p[P_SGATE] / 128u;
@@ -1741,6 +1778,8 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
                 if (nn[i] == t->seq_notes[j] && trk_vmode(t) == V_POLY && !t->p[P_AMODE])
                     sl |= 1u << i;
     sl |= kin;
+    if (sus_on(t))
+        sl |= drone_keep(t, nn, m, slide_in);
     for (i = 0; i < m; i++)
         if (!(((sk | sl) >> i) & 1u))
             seq_note_on(t, nn[i], vv[i]);
@@ -1856,6 +1895,11 @@ static __attribute__((noinline)) void seq_preview(void)
         return;
     pv_req = 0;
     pv_want = 0;
+    if (!w && !(i & 0x80u))                          /* (Dah) notes held somewhere (HOLD): a sound picked plays none */
+        for (pv_len = 0; pv_len < NTRK; pv_len++)
+            if (sus_any(pv_len) || (trk[pv_len].p[P_AHOLD] && (trk[pv_len].nheld || pv_len + 1u == i)))
+                return;
+    i &= 0x7Fu;
     if ((song.playing && !w) || cin_left || --i >= NTRK)
         return;
     pv_note = (uint8_t)(w ? w : trk[i].eng_req % NENGINES == ENGI_DRUM ? DRUM_LANE_NOTE[0] : 60u);
@@ -2042,6 +2086,24 @@ static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32
     rp[i].pvn = (uint8_t)pat_after(seq_at(t, t->seq_idx), q, rp[i].pvn, rp[i].pv);   /* (overlaps: what it sounds) */
 }
 
+/* (Dah) the selected track starts the pattern LIVE picked: the HOLD tracks (pat_sync) start it too, now */
+static __attribute__((noinline)) void seq_sync(uint32_t n)
+{
+    uint32_t k;
+    for (k = 0; k < NTRK; k++) {
+        track_t *u = &trk[k];
+        if (!((pat_sync >> k) & 1u) || (!u->seq_idx && u->seq_pos <= 8u * n))   /* (there already) */
+            continue;
+        u->seq_idx = (uint16_t)(clamp(u->p[P_SLEN], 1, LEN_MAX) - 1);
+        u->seq_pos = 0x7FFFFFFF;
+        u->nd_late = u->nd_early = ND_NONE;
+        u->nd_fired = 0;
+        u->rat_left = 0;
+        if (u->seq_n)
+            u->seq_hold = u->tie_over = 1;          /* (what sounds is held to the first step) */
+    }
+    pat_sync = 0;
+}
 static void seq_tick(track_t *t, uint32_t n)
 {
     uint32_t period, len, top;
@@ -2075,6 +2137,8 @@ static void seq_tick(track_t *t, uint32_t n)
             t->arp_pos = 0xFFFFFFF;
             t->arp_idx = 0xFFFFFFFFu;
             t->arp_walk = 0;
+            if (pat_sync && (uint32_t)(t - trk) == song.sel)
+                seq_sync(n);
             if ((uint32_t)(t - trk) == lf_lead)
                 lf_bound = 1;                       /* (Dah) LIVE's fades: the phrase's start */
             if (live_mreq[(uint32_t)(t - trk) % NTRK]) {   /* (Dah) LIVE: a MUTE asked for, on the pattern's start */

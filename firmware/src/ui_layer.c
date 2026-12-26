@@ -355,35 +355,53 @@ static void edit_load(uint32_t e, int32_t step)
 
 /* (Dah) DESIGN (EDIT's layer): the keys play, KNOB 1 the engine, 2 the STYLE, 3 DICE's dose, 4 DICE; OCT- held INIT, OCT+
  * held CLEAN INIT (layer_oct). DICE (KNOB 4: turned right a roll, at most one each DC_MS; left the sound before it,
- * right again the roll, ...): the selected track's sound rolled from where it is, its engine kept. KNOB 3 the dose:
- * SMALL (+-15 % of a value's range), MID (+-40 %), WILD (anywhere in its safe range; a list value, as an LFO's wave,
- * changes too: MID one in three, WILD one in two). Safe: never LEVEL PAN TUNE, pitch, octave, a note, a sample's
- * source (SET, SRC) or a dB; the rolls stay under caps (a long ATTACK, a closed filter, much DIST, deep LFOs, a lot
- * sent) and over floors (DECAY, SUSTAIN), a value already past them left as far but no further. One roll kept to go
- * back to (swapped: its engine's).
+ * right again the roll, ...): the selected track's sound rolled, its engine kept. KNOB 3 the dose: SMALL (+-15 % of a
+ * value's range), MID (+-40 %, a list value one in three, one TRAIT), both from where the sound is; WILD a sound anew:
+ * one of the engine's presets or two crossed (dc_base), moved a little, its lists and intervals rolled, and two TRAITS
+ * (dc_trait: one strong character each, the rest left alone: all of it rolled flat sounds average every time).
+ * Never LEVEL PAN TUNE nor out of tune: intervals are octaves, fifths, fourths; a PITCH envelope only down to SUS 0; a
+ * sample's source one that has data. One roll kept to go back to (swapped: its engine's).
  * The STYLE (KNOB 2): ANY as above; the others hold the envelope and the sends in their own ranges (a value outside
- * brought in) and set the voice: PAD slow in, long out, chorus and reverb, POLY; SHORT no attack, a short decay, low
- * sustain, POLY; BASS short, sustained, dry, its engine's filter half shut at most, MONO; LEAD sustained, some delay,
- * MONO; KEYS a quick attack, a medium decay, POLY */
+ * brought in), take the traits that suit them and set the voice: PAD slow in, long out, chorus and reverb, POLY; SHORT
+ * no attack, a short decay, low sustain, POLY; BASS short, sustained, dry, its engine's filter half shut at most, MONO;
+ * LEAD sustained, some delay, MONO; KEYS a quick attack, a medium decay, POLY; DRONE slow in and out, held at full, a
+ * slow LFO always moving it, reverb, POLY */
 static const uint8_t DC_COM[] = {P_ATK, P_DEC, P_SUS, P_REL, P_ED_FLT, P_ED_SHP, P_LRATE, P_LWAVE, P_LD_FLT, P_LD_SHP,
-                                 P_LD_AMP, P_DIST, P_CHOR, P_DLY, P_REV, P_DETUNE, P_SPRD, P_VOICE};
+                                 P_LD_AMP, P_DIST, P_CHOR, P_DLY, P_REV, P_DETUNE, P_SPRD, P_VOICE,
+                                 P_ED_PIT, P_LD_PIT, P_GLIDE, P_FTYPE, P_ITYPE, P_IA, P_IB, P_IC, P_IMIX};
+#define DC_NOLD 18u                                     /* (those moved by SMALL and MID; the rest the traits' only) */
 static const uint8_t DC_HI[] = {6, 12, 16, 8, 16, 16, 16, 16, 9, 9, 6, 7, 9, 9, 9, 8, 16, 0};   /* /16: the caps */
 static const uint8_t DC_LO[] = {0, 2, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};          /* /16: the floors */
-#define DC_NSTYLE 6
-static const char *const DC_STYLE[DC_NSTYLE] = {"ANY", "PAD", "SHORT", "BASS", "LEAD", "KEYS"};
+#define DC_NSTYLE 7
+#define DC_DRONE 6u
+static const char *const DC_STYLE[DC_NSTYLE] = {"ANY", "PAD", "SHORT", "BASS", "LEAD", "KEYS", "DRONE"};
 static const uint8_t DC_SI[7] = {0, 1, 2, 3, 12, 13, 14};   /* the style's: ATK DEC SUS REL, CHOR DLY REV */
 static const uint8_t DC_SR[DC_NSTYLE - 1][7][2] = {   /* each style's ranges (/16), DC_SI's order */
     {{4, 9}, {6, 14}, {10, 16}, {6, 12}, {4, 12}, {0, 6}, {6, 12}},    /* PAD */
-    {{0, 1}, {1, 6}, {0, 3}, {1, 4}, {0, 6}, {0, 8}, {0, 7}},          /* SHORT */
+    {{0, 1}, {4, 8}, {0, 3}, {2, 5}, {0, 6}, {0, 8}, {0, 7}},          /* SHORT */
     {{0, 1}, {2, 10}, {6, 16}, {1, 4}, {0, 2}, {0, 2}, {0, 2}},        /* BASS */
     {{0, 2}, {4, 12}, {9, 16}, {2, 6}, {0, 6}, {3, 9}, {1, 6}},        /* LEAD */
     {{0, 1}, {6, 12}, {4, 11}, {3, 7}, {0, 8}, {0, 4}, {2, 8}},        /* KEYS */
+    {{8, 11}, {8, 14}, {15, 16}, {10, 13}, {2, 10}, {0, 7}, {7, 13}},  /* DRONE */
 };
-static const uint8_t DC_SV[DC_NSTYLE] = {0xFF, V_POLY, V_POLY, V_MONO, V_MONO, V_POLY};   /* its voice (0xFF: kept) */
+static const uint8_t DC_SV[DC_NSTYLE] = {0xFF, V_POLY, V_POLY, V_MONO, V_MONO, V_POLY, V_POLY};   /* its voice (0xFF: kept) */
+enum { DT_FILTER, DT_MOVE, DT_DIRT, DT_SWIRL, DT_ZAP, DT_VIB, DT_RAW, DT_TREM, DT_SPACE, DT_SHAPE, DT_N };
+#define DT(k) (1u << DT_##k)
+static const uint16_t DC_ST[DC_NSTYLE] = {               /* the traits each STYLE takes */
+    (1u << DT_N) - 1u,
+    DT(FILTER) | DT(MOVE) | DT(SWIRL) | DT(VIB) | DT(RAW) | DT(TREM) | DT(SPACE),
+    DT(FILTER) | DT(DIRT) | DT(SWIRL) | DT(ZAP) | DT(RAW) | DT(SPACE),
+    DT(FILTER) | DT(MOVE) | DT(DIRT) | DT(RAW),
+    DT(FILTER) | DT(MOVE) | DT(DIRT) | DT(SWIRL) | DT(VIB) | DT(RAW) | DT(SPACE),
+    DT(FILTER) | DT(MOVE) | DT(SWIRL) | DT(RAW) | DT(TREM) | DT(SPACE),
+    DT(FILTER) | DT(MOVE) | DT(DIRT) | DT(SWIRL) | DT(RAW) | DT(TREM) | DT(SPACE),
+};
 #define DC_N (sizeof DC_COM + 8u)
 static const char *const DC_DOSE[3] = {"SMALL", "MID", "WILD"};
 #define DC_MS 150u
-static struct { int16_t v[DC_N]; uint8_t eng, ok, b, dose, style; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll) */
+static struct { int8_t v[48]; uint8_t eng, ok, b, dose, style; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll);
+                                                         * every value fits 8 bits; on DRUM its lanes */
+_Static_assert(DC_N <= 48u && DV_NLANE * DL_NF <= 48u, "DICE: the sound kept");
 #define DD_NSTYLE 5                                    /* (DRUM's STYLEs: dd_roll below) */
 static uint32_t dc_nstyle(void) { return TSEL->eng_req % NENGINES == ENGI_DRUM ? DD_NSTYLE : DC_NSTYLE; }
 static uint32_t dc_rand(void)
@@ -397,8 +415,8 @@ static uint32_t dc_rand(void)
 static void dc_hear(void)                               /* stopped: the sound heard (seq.c seq_preview), as a
                                                          * sound picked (whatever MENU > PREVIEW: a roll is to hear) */
 {
-    if (!song.playing && !chain_busy())
-        pv_req = (uint8_t)(song.sel + 1u);
+    if (!song.playing && !chain_busy() && !sus_any(song.sel % NTRK))   /* (its notes latched: heard already) */
+        pv_req = (uint8_t)(song.sel + 1u) | 0x80u;      /* (heard beside notes held on other tracks) */
 }
 static uint32_t dc_id(uint32_t i) { return i < sizeof DC_COM ? DC_COM[i] : P_E0 + i - sizeof DC_COM; }
 /* (Dah) DICE on a DRUM track: its lanes designed (eng_drum.c dl_*: EDIT > DESIGN / DESIGN 2), each its own: a VOICE
@@ -454,6 +472,206 @@ static uint32_t dd_held(void)                           /* the lanes of the keys
             m |= 1u << drum_lane(kb_note[k]);
     return m;
 }
+static int32_t dc_rg(int32_t a, int32_t b) { return a + (int32_t)(dc_rand() % (uint32_t)(b - a + 1)); }
+static int32_t dc_pm(int32_t a, int32_t b) { int32_t x = dc_rg(a, b); return dc_rand() & 256u ? x : -x; }   /* +- a..b */
+static int16_t *dc_p(int16_t *n, uint32_t id)           /* parameter id's place in a roll */
+{
+    uint32_t i;
+    for (i = 0; i < DC_N - 1u && dc_id(i) != id; i++)
+        ;
+    return n + i;
+}
+static int dc_cut(const param_desc_t *d) { return d->fmt == F_CUTOFF || str_eq(d->label, "CUT"); }
+/* a value picked, not slid: a list, an interval, a sample, an FM6 voice: rolled -> 1 (x: in, out), or 0 a value to
+ * slide; -1 left alone */
+static int dc_pick(uint32_t e, const param_desc_t *d, int32_t *x)
+{
+    static const int8_t IV[10] = {0, 0, 12, -12, 7, -5, 5, 19, 24, -24};
+    uint32_t k;
+    int32_t y;
+    if (str_eq(d->label, "SET") || (ENGINES[e] == &ENG_GRAIN && str_eq(d->label, "SRC"))) {
+        for (k = 0; k < 8u; k++)
+            if (!smp_set_missing((uint32_t)(y = dc_rg(d->min, d->max)))) {
+                *x = y;
+                return 1;
+            }
+        return -1;
+    }
+    if (str_eq(d->label, "SRC"))
+        return -1;
+    if (e == ENGI_FM6 && str_eq(d->label, "SLOT")) {
+        for (k = 0; k < 12u; k++)
+            if ((y = dc_rg(d->min, d->max)) != (int32_t)FM6_OWN && fm6_slot_ok(y)) {
+                *x = y;
+                return 1;
+            }
+        *x = (int32_t)(dc_rand() % FM6_NFACTORY);
+        return 1;
+    }
+    if (e == ENGI_FM6 && str_eq(d->label, "ALG")) {     /* (0: the voice's own) */
+        *x = dc_rand() % 3u ? 0 : dc_rg(1, d->max);
+        return 1;
+    }
+    if (d->fmt == F_SEMI) {
+        if (str_eq(d->label, "SHIFT"))                  /* (VOICE's formants, not its pitch) */
+            *x = dc_rg(-9, 9);
+        else if (d->label[0] == 'I')                    /* (TRIO's INT2 INT3) */
+            *x = IV[dc_rand() % 10u];
+        else                                            /* (SAMPLE GRAIN SLICE: the whole sound: octaves) */
+            *x = IV[dc_rand() % 4u];
+        return 1;
+    }
+    if (d->fmt == F_ENUM) {
+        *x = dc_rg(d->min, d->max);
+        return 1;
+    }
+    return d->max <= d->min || d->fmt == F_OCT || d->fmt == F_NOTE || d->fmt == F_BPM || d->fmt == F_STEPS ||
+           d->fmt == F_DB ? -1 : 0;
+}
+/* WILD's start: a preset of engine e, one time in two crossed with another (the envelope and the sends one's, each of
+ * its own values one's or the other's), then moved */
+static void dc_base(uint32_t e, int16_t *n)
+{
+    static const uint8_t FXD[4] = {0, 24, 28, 36};      /* (ui.c apply_preset_to FX_DEF) */
+    const engine_t *g = ENGINES[e];
+    const preset_t *a, *b, *q;
+    uint32_t i;
+    if (!g->npresets)
+        return;
+    a = &g->presets[preset_orig(g, dc_rand() % g->npresets)];
+    b = dc_rand() & 64u ? a : &g->presets[preset_orig(g, dc_rand() % g->npresets)];
+    for (i = 0; i < sizeof DC_COM; i++)
+        if (DC_COM[i] != P_VOICE)
+            n[i] = TP[DC_COM[i]].def;
+    q = dc_rand() & 64u ? a : b;
+    for (i = 0; i < 4u; i++) {
+        n[i] = q->env[i];
+        n[11u + i] = (int16_t)(a->fx[i] ? a->fx[i] - 1 : FXD[i]);
+    }
+    n[4] = q->fenv;
+    for (i = 0; i < 8u; i++) {
+        const param_desc_t *d = param_desc_of(e, P_E0 + i);
+        int32_t x = (dc_rand() & 64u ? a : b)->e[i], y = x, w = (d->max - d->min) * 14 / 100;
+        int k = dc_pick(e, d, &y);
+        if (k > 0 && (d->fmt == F_INT || dc_rand() % 5u < 2u))   /* (FM6's voice always; a list two in five) */
+            x = y;
+        else if (!k && w)
+            x = clamp(x + dc_rg(-w, w), d->min, d->max);
+        n[sizeof DC_COM + i] = (int16_t)x;
+    }
+}
+/* one strong character, k of DT_* */
+static void dc_trait(uint32_t e, int16_t *n, uint32_t k)
+{
+#define N(id) (*dc_p(n, id))
+    uint32_t i, st;
+    switch (k) {
+    case DT_FILTER:                                     /* a filter that speaks: low, resonant, opened (or shut) by the ENV */
+        N(P_ED_FLT) = (int16_t)(dc_rand() % 4u ? dc_rg(24, 60) : -dc_rg(15, 40));
+        for (i = 0; i < 8u; i++) {
+            const param_desc_t *d = param_desc_of(e, P_E0 + i);
+            if (dc_cut(d))
+                n[sizeof DC_COM + i] = (int16_t)(N(P_ED_FLT) > 0 ? dc_rg(28, 66) : dc_rg(80, 120));
+            else if (str_eq(d->label, "RES"))
+                n[sizeof DC_COM + i] = (int16_t)dc_rg(45, 105);
+        }
+        if (ENGINES[e] == &ENG_ANALOG)
+            N(P_FTYPE) = (int16_t)dc_rg(0, 2);
+        break;
+    case DT_MOVE:                                       /* it never stands still */
+        N(P_LRATE) = (int16_t)dc_rg(8, 92);
+        N(P_LWAVE) = (int16_t)dc_rg(0, TP[P_LWAVE].max);
+        N(P_LD_FLT) = (int16_t)dc_pm(14, 42);
+        N(P_LD_SHP) = (int16_t)dc_pm(12, 45);
+        break;
+    case DT_DIRT:                                       /* SOFT HARD FOLD FUZZ (DRIVE TONE LEVEL) or CRUSH (BITS RATE LPF) */
+        i = (uint32_t)dc_rg(IT_SOFT, IT_CRUSH);
+        N(P_ITYPE) = (int16_t)i;
+        N(P_IA) = (int16_t)(i == IT_CRUSH ? dc_rg(28, 90) : dc_rg(35, 105));
+        N(P_IB) = (int16_t)(i == IT_CRUSH ? dc_rg(30, 105) : dc_rg(50, 120));
+        N(P_IC) = (int16_t)(i == IT_CRUSH ? dc_rg(70, 127) : dc_rg(56, 80));
+        N(P_IMIX) = (int16_t)dc_rg(55, 127);
+        break;
+    case DT_SWIRL:                                      /* PHASR FLANG CHOR (RATE DEPTH FDBK), wide */
+        N(P_ITYPE) = (int16_t)dc_rg(IT_CRUSH + 1, IT_N - 1);
+        N(P_IA) = (int16_t)dc_rg(8, 70);
+        N(P_IB) = (int16_t)dc_rg(50, 127);
+        N(P_IC) = (int16_t)dc_rg(20, 100);
+        N(P_IMIX) = (int16_t)dc_rg(50, 110);
+        N(P_SPRD) = (int16_t)dc_rg(40, 120);
+        break;
+    case DT_ZAP:                                        /* the pitch falls (or climbs) onto the note, gone at SUS 0 */
+        N(P_ED_PIT) = (int16_t)(dc_rand() % 4u ? dc_rg(12, 63) : -dc_rg(12, 63));
+        N(P_ATK) = 0;
+        N(P_DEC) = (int16_t)dc_rg(28, 62);
+        N(P_SUS) = 0;
+        break;
+    case DT_VIB:                                        /* a player's vibrato, notes sliding */
+        N(P_LD_PIT) = (int16_t)dc_rg(1, 4);
+        N(P_LWAVE) = (int16_t)dc_rg(0, 1);
+        N(P_LRATE) = (int16_t)dc_rg(74, 90);
+        N(P_GLIDE) = (int16_t)dc_rg(12, 60);
+        break;
+    case DT_RAW:                                        /* the engine's own values anywhere */
+        for (i = 0; i < 8u; i++) {
+            const param_desc_t *d = param_desc_of(e, P_E0 + i);
+            int32_t x = n[sizeof DC_COM + i], y = d->max - d->min;
+            int p = dc_pick(e, d, &x);
+            if (!p)
+                x = dc_cut(d) ? dc_rg(48, d->max) : dc_rg(d->min, d->max - (str_eq(d->label, "RES") ? y / 8 : 0));
+            n[sizeof DC_COM + i] = (int16_t)x;
+        }
+        break;
+    case DT_TREM:
+        N(P_LD_AMP) = (int16_t)dc_rg(45, 105);
+        N(P_LRATE) = (int16_t)dc_rg(35, 98);
+        N(P_LWAVE) = (int16_t)dc_rg(0, TP[P_LWAVE].max);
+        break;
+    case DT_SPACE:
+        N(P_DLY) = (int16_t)dc_rg(20, 95);
+        N(P_REV) = (int16_t)dc_rg(65, 115);
+        break;
+    default:                                            /* SHAPE: another STYLE's envelope (ANY) */
+        st = dc_rand() % (DC_NSTYLE - 1u);
+        for (i = 0; i < 4u; i++)
+            n[i] = (int16_t)dc_rg(127 * DC_SR[st][i][0] / 16, 127 * DC_SR[st][i][1] / 16);
+        break;
+    }
+#undef N
+}
+/* a roll is heard: what makes each engine silent, bounded. Material that dies on its own (PHYS struck, SLICE) starts at
+ * once and is not faded again; with a slow attack PHYS is bowed */
+static void dc_safe(uint32_t e, int16_t *n)
+{
+    static const struct { char l[5]; uint8_t lo, hi; } B[] = {
+        {"PW", 14, 114}, {"FREQ", 52, 127}, {"DENS", 40, 127}, {"SIZE", 24, 127}, {"ACC", 80, 127}, {"DAMP", 36, 118},
+        {"BRIT", 28, 127}, {"DCAY", 48, 127}, {"TONE", 36, 127}, {"RES", 0, 112},
+    };
+    const engine_t *g = ENGINES[e];
+    int16_t *q = n + sizeof DC_COM;
+    uint32_t i, j;
+    for (i = 0; i < 8u; i++) {
+        const param_desc_t *d = param_desc_of(e, P_E0 + i);
+        for (j = 0; j < NELEM(B); j++)
+            if (str_eq(d->label, B[j].l) && d->max == 127 && (q[i] < B[j].lo || q[i] > B[j].hi))
+                q[i] = (int16_t)dc_rg(B[j].lo, B[j].hi);
+        if (dc_cut(d) && q[i] < 28)
+            q[i] = (int16_t)dc_rg(28, 60);
+    }
+    if (e == ENGI_PHYS && n[0] > 24) {
+        q[0] = PM_MODAL;
+        if (q[6] < 70)
+            q[6] = (int16_t)dc_rg(75, 120);
+        q[2] = q[2] < 56 ? (int16_t)dc_rg(56, 120) : q[2];
+    } else if (e == ENGI_PHYS || g == &ENG_SLICE) {
+        n[0] = n[0] > 6 ? 6 : n[0];
+        n[2] = n[2] < 100 ? 127 : n[2];
+        *dc_p(n, P_ED_PIT) = 0;
+    } else if (g == &ENG_GRAIN && n[1] < 64 && n[2] < 40) {   /* (short: short grains) */
+        n[1] = (int16_t)dc_rg(76, 96);
+        q[2] = (int16_t)dc_rg(24, 60);
+    }
+}
 static void dc_swap(void);
 static void dc_knob(int32_t s)                          /* KNOB 4 */
 {
@@ -483,59 +701,89 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
             dc_hear();
         return;
     }
-    for (i = 0; i < DC_N; i++)
-        dc.v[i] = t->p[dc_id(i)];
-    dc.eng = (uint8_t)e;
-    dc.ok = 1;
-    dc.b = 1;
-    for (i = 0; i < DC_N; i++) {
-        uint32_t id = dc_id(i), f;
-        const param_desc_t *d = param_desc_of(e, id);
-        int32_t mn = d->min, mx = d->max, r = mx - mn, lo = mn, hi = mx, v = t->p[id], x;
-        f = d->fmt;
-        if (id == P_VOICE) {                            /* (the STYLE's, never rolled) */
-            if (DC_SV[dc.style % DC_NSTYLE] != 0xFFu)
-                t->p[id] = DC_SV[dc.style % DC_NSTYLE];
-            continue;
+    {
+        int16_t n[DC_N];
+        uint32_t st = dc.style % DC_NSTYLE, m = 0, k, j;
+        for (i = 0; i < DC_N; i++) {
+            n[i] = t->p[dc_id(i)];
+            dc.v[i] = (int8_t)n[i];
         }
-        if (r <= 0 || f == F_SEMI || f == F_OCT || f == F_NOTE || f == F_BPM || f == F_STEPS || f == F_DB)
-            continue;
-        if (f == F_ENUM) {                              /* (a sample's source: an empty slot is silence) */
-            if (str_eq(d->label, "SET") || str_eq(d->label, "SRC") || dc_rand() % (dc.dose == 2u ? 2u : 3u) ||
-                !dc.dose)
-                continue;
-            t->p[id] = (int16_t)(mn + (int32_t)(dc_rand() % (uint32_t)(r + 1)));
-            continue;
-        }
-        if (i < sizeof DC_COM && f == F_BIPCT) {        /* (around the middle) */
-            lo = (mn + mx) / 2 - r / 2 * DC_HI[i] / 16;
-            hi = (mn + mx) / 2 + r / 2 * DC_HI[i] / 16;
-        } else if (i < sizeof DC_COM) {
-            lo = mn + r * DC_LO[i] / 16;
-            hi = mn + r * DC_HI[i] / 16;
-        } else if (f == F_CUTOFF) {
-            lo = mn + r * 6 / 16;                       /* (an engine's filter: never shut; BASS: half at most) */
-            hi = dc.style == 3u ? mn + r * 10 / 16 : mx;
-        }
-        {
-            uint32_t j, si = dc.style % DC_NSTYLE;
-            for (j = 0; si && j < 7u && DC_SI[j] != i; j++)
-                ;
-            if (si && j < 7u && i < sizeof DC_COM) {    /* the STYLE's range: a value outside brought in */
-                lo = mn + r * DC_SR[si - 1u][j][0] / 16;
-                hi = mn + r * DC_SR[si - 1u][j][1] / 16;
-            } else {
+        dc.eng = (uint8_t)e;
+        dc.ok = 1;
+        dc.b = 1;
+        if (dc.dose >= 2u)
+            dc_base(e, n);
+        else
+            for (i = 0; i < DC_N; i++) {
+                const param_desc_t *d = param_desc_of(e, dc_id(i));
+                int32_t r = d->max - d->min, lo = d->min, hi = d->max, v = n[i], w = r * (dc.dose ? 40 : 15) / 100, x = v;
+                int p;
+                if ((i >= DC_NOLD && i < sizeof DC_COM) || dc_id(i) == P_VOICE)
+                    continue;
+                p = dc_pick(e, d, &x);
+                if (p) {                                /* (MID: one in three) */
+                    n[i] = (int16_t)(p > 0 && dc.dose && !(dc_rand() % 3u) ? x : v);
+                    continue;
+                }
+                if (i < sizeof DC_COM && d->fmt == F_BIPCT) {   /* (around the middle) */
+                    lo = (d->min + d->max) / 2 - r / 2 * DC_HI[i] / 16;
+                    hi = (d->min + d->max) / 2 + r / 2 * DC_HI[i] / 16;
+                } else if (i < sizeof DC_COM) {
+                    lo = d->min + r * DC_LO[i] / 16;
+                    hi = d->min + r * DC_HI[i] / 16;
+                } else if (d->fmt == F_CUTOFF)
+                    lo = d->min + r * 6 / 16;           /* (never shut) */
                 lo = v < lo ? v : lo;                   /* (a value past them: as far, no further) */
                 hi = v > hi ? v : hi;
+                n[i] = (int16_t)clamp(v + dc_rg(-w, w), lo, hi);
+            }
+        for (k = 0; k < dc.dose; k++) {                 /* the traits: MID one, WILD two */
+            for (j = 0; j < 32u; j++) {
+                i = dc_rand() % DT_N;
+                if (((DC_ST[st] & ~m) >> i) & 1u)
+                    break;
+            }
+            if (j == 32u || (i == DT_SHAPE && (m & DT(ZAP))) || ((m & (DT(DIRT) | DT(SWIRL))) && (i == DT_DIRT || i == DT_SWIRL)))
+                continue;                               /* (one INSERT; ZAP keeps its envelope) */
+            m |= 1u << i;
+            dc_trait(e, n, i);
+        }
+        if (n[2] && *dc_p(n, P_ED_PIT) && (m || dc.dose >= 2u))   /* (sustained: in tune) */
+            *dc_p(n, P_ED_PIT) = 0;
+        for (j = 0; st && j < 7u; j++) {                /* the STYLE's ranges: a value outside brought in */
+            i = DC_SI[j];
+            if (m & DT(SPACE) && j >= 5u && st != 3u)
+                continue;
+            {
+                int32_t lo = 127 * DC_SR[st - 1u][j][0] / 16, hi = 127 * DC_SR[st - 1u][j][1] / 16;
+                if (n[i] < lo || n[i] > hi)
+                    n[i] = (int16_t)dc_rg(lo, hi);
             }
         }
-        if (dc.dose == 2u)
-            x = lo + (int32_t)(dc_rand() % (uint32_t)(hi - lo + 1));
-        else {
-            int32_t w = r * (dc.dose ? 40 : 15) / 100;
-            x = v + (int32_t)(dc_rand() % (uint32_t)(2 * w + 1)) - w;
+        if ((m & DT(ZAP)) && st)
+            n[2] = 0;
+        if (st == 3u)                                   /* BASS: its filter half shut at most */
+            for (i = 0; i < 8u; i++)
+                if (dc_cut(param_desc_of(e, P_E0 + i)) && n[sizeof DC_COM + i] > 80)
+                    n[sizeof DC_COM + i] = (int16_t)dc_rg(40, 80);
+        if (st == DC_DRONE) {                           /* DRONE: held at full, always moving, slowly */
+            if (n[6] > 44)
+                n[6] = (int16_t)dc_rg(4, 44);
+            if (!n[8] && !n[9])
+                n[8u + (dc_rand() >> 9 & 1u)] = (int16_t)dc_pm(12, 34);
+            if (e == ENGI_SAMPLE)
+                n[sizeof DC_COM + 3u] = 1;              /* (LOOP) */
         }
-        t->p[id] = (int16_t)clamp(x, lo, hi);
+        if (m & DT(DIRT))                               /* (one dirt at a time) */
+            n[11] = n[11] > 24 ? 24 : n[11];
+        if (dc.dose >= 2u)
+            dc_safe(e, n);
+        if (DC_SV[st] != 0xFFu)
+            *dc_p(n, P_VOICE) = DC_SV[st];
+        for (i = 0; i < DC_N; i++) {
+            const param_desc_t *d = param_desc_of(e, dc_id(i));
+            t->p[dc_id(i)] = (int16_t)clamp(n[i], d->min, d->max);
+        }
     }
     ui.force = 1;
     dc_hear();
@@ -564,7 +812,7 @@ static void dc_swap(void)                               /* the sound before the 
     for (i = 0; i < DC_N; i++) {
         int16_t x = t->p[dc_id(i)];
         t->p[dc_id(i)] = dc.v[i];
-        dc.v[i] = x;
+        dc.v[i] = (int8_t)x;
     }
     dc.b ^= 1u;
     ui.force = 1;

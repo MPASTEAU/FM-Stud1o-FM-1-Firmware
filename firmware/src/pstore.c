@@ -652,6 +652,14 @@ static int pattern_go(uint32_t k, uint32_t num)
     pg_motion_load(k);
     pg_ring_drop(k);
     pg_rev[k]++;
+    if (song.playing && sus_any(k)) {                   /* (Dah) SUSTAIN: notes in it, they take over (seq.c drone_keep) */
+        uint32_t i, any = 0;
+        for (i = 0; i < NSTEP; i++)
+            any |= trk[k].step[i].n;
+        fm1_irq_off();
+        sus_end = (uint8_t)((sus_end & ~(1u << k)) | (any ? 1u << k : 0u));
+        fm1_irq_on();
+    }
     ui.force = 1;
     return 0;
 }

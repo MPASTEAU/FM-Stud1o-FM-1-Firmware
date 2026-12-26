@@ -1171,9 +1171,172 @@ static int sustain(void)
     return bad;
 }
 
+/* (Dah) DRONE: HOLD ON, a chord tied over the pattern: no new attack over the loop's end; LIVE's pattern change: the
+ * note both chords have goes on, a longer track changes with the selected one; HOLD OFF: struck again as before. The
+ * notes latched while recording hand over to the pattern picked. No preview while notes are held */
+static void dr_run(uint32_t n)
+{
+    int32_t o[2u * CTL];
+    while (n--) {
+        live_pat_poll();
+        mix_block(o, CTL);
+    }
+}
+static void dr_pat(track_t *t, uint32_t len, uint32_t a, uint32_t b)
+{
+    uint32_t i;
+    memset(t->step, 0, sizeof t->step);
+    t->p[P_SLEN] = (int16_t)len;
+    t->step[0].n = 2;
+    t->step[0].note[0] = (uint8_t)a;
+    t->step[0].note[1] = (uint8_t)b;
+    t->step[0].vel = 100;
+    for (i = 1; i < len; i++)
+        t->step[i].time = ST_TIE;
+}
+static uint32_t dr_age(uint32_t p, uint32_t note)       /* the voice holding note: its age (0: none) */
+{
+    uint32_t i;
+    for (i = 0; i < NVOICE; i++)
+        if (trk[p].v[i].gate && trk[p].v[i].note == note)
+            return trk[p].v[i].age;
+    return 0;
+}
+static int drone(void)
+{
+    int bad = 0, ok, h;
+    uint32_t p, a, b, k;
+    for (h = 1; h >= 0; h--) {
+        ui_power_on();
+        song.playing = 0;
+        song.g[G_BPM] = 120;
+        for (p = 0; p < 2u; p++) {
+            track_select(p);
+            set_engine(0);
+            TSEL->p[P_VOICE] = V_POLY;
+            TSEL->p[P_AHOLD] = (int16_t)h;
+            TSEL->p[P_SUS] = 127;
+        }
+        track_select(0);
+        dr_run(8);
+        dr_pat(&trk[0], 16, 60, 65);
+        dr_pat(&trk[1], 32, 48, 53);
+        ok = !pattern_go_all(2);
+        dr_pat(&trk[0], 16, 60, 64);
+        dr_pat(&trk[1], 32, 48, 55);
+        ok &= !pattern_go_all(1);
+        transport_req = 1;
+        dr_run(400);
+        a = dr_age(0, 60);
+        ok &= a && dr_age(0, 65) && dr_age(1, 53);
+        dr_run(2800);                                   /* (a loop on) */
+        ok &= h ? dr_age(0, 60) == a : dr_age(0, 60) != a;
+        b = dr_age(1, 48);
+        live_pat = 2;                                   /* (in track 2's last quarter; track 1's end is its middle) */
+        while (ps_num(0) != 2u)
+            dr_run(1);
+        dr_run(3000);
+        ok &= !live_pat && dr_age(0, 64) && !dr_age(0, 65) && (dr_age(0, 60) == a) == h;
+        ok &= dr_age(1, 55) && !dr_age(1, 53);
+        if (h)
+            ok &= dr_age(1, 48) == b;
+        transport_req = 2;
+        dr_run(4);
+        ok &= !trk_gates(0) && !trk_gates(1);
+        bad += check(h ? "DRONE (HOLD ON): held chords go on over the loop and LIVE's change, only what differs moves" :
+                         "DRONE: HOLD OFF, struck again at each loop, as before", ok);
+    }
+    ui_power_on();                                      /* recorded with the keys latched */
+    song.playing = 0;
+    track_select(0);
+    set_engine(0);
+    dr_run(8);
+    TSEL->p[P_VOICE] = V_POLY;
+    TSEL->p[P_AHOLD] = 1;
+    TSEL->p[P_SUS] = 127;
+    memset(TSEL->step, 0, sizeof TSEL->step);
+    ok = !pattern_go_all(2);
+    dr_pat(TSEL, 16, 62, 69);
+    ok &= !pattern_go_all(1);
+    song.rec = 1;
+    go_home();
+    frame();
+    transport_req = 1;
+    dr_run(20);
+    key_down(white(3)); key_up(white(3));
+    key_down(white(5)); key_up(white(5));
+    dr_run(3000);
+    a = trk_gates(0);
+    dr_run(3000);
+    ok &= a == 2u && trk_gates(0) == 2u && sus_any(0) && TSEL->step[0].n == 2u;
+    song.rec = 0;
+    live_pat = 2;
+    while (ps_num(0) != 2u)
+        dr_run(1);
+    dr_run(600);
+    ok &= !sus_any(0) && trk_gates(0) == 2u && dr_age(0, 62) && dr_age(0, 69);
+    transport_req = 2;
+    dr_run(4);
+    ok &= !trk_gates(0);
+    bad += check("DRONE: a chord latched while recording loops, then hands over to the pattern picked", ok);
+    key_down(white(3)); key_up(white(3)); dr_run(4);    /* no preview: latched on track 1, a sound picked on track 2 */
+    track_select(1); frame(); dr_run(4);
+    set_engine(0); dr_run(20);
+    pv_req = 2; dr_run(4);
+    ok = !trk_gates(1) && trk_gates(0) == 1u;
+    pv_req = 2u | 0x80u; dr_run(4);                     /* (DICE's is heard) */
+    ok &= trk_gates(1) == 1u;
+    dr_run(1200);
+    trk[0].p[P_AHOLD] = 0; dr_run(4);
+    pv_req = 2; dr_run(4);
+    ok &= trk_gates(1) == 1u && !trk_gates(0);
+    dr_run(1200);
+    bad += check("HOLD: a sound picked while notes are held plays no preview; nothing held, it does", ok);
+    ok = 1;                                             /* DICE on every engine and STYLE: in range, undone exactly */
+    track_select(0); frame();
+    for (p = 0; p < NENG_SHOWN; p++) {
+        uint32_t e = eng_vis(p), i, r;
+        int16_t was[P_COUNT];
+        if (e == ENGI_DRUM)
+            continue;
+        set_engine(e); dr_run(20);
+        for (k = 0; k < 3u * DC_NSTYLE * 6u; k++) {
+            dc.dose = (uint8_t)(k % 3u);
+            dc.style = (uint8_t)(k / 3u % DC_NSTYLE);
+            memcpy(was, TSEL->p, sizeof was);
+            dc.ok = 0;
+            fm1_ms += 1000;
+            dc_knob(1);
+            for (i = 0, r = 0; i < P_COUNT; i++) {
+                const param_desc_t *d = param_desc_of(e, i);
+                if (TSEL->p[i] < d->min || TSEL->p[i] > d->max)
+                    r = 1;
+            }
+            if (TSEL->p[P_SUS] && TSEL->p[P_ED_PIT] && dc.dose == 2u)
+                r = 2;
+            if (dc.style && TSEL->p[P_VOICE] != DC_SV[dc.style])
+                r = 3;
+            fm1_ms += 1000;
+            dc_knob(-1);
+            if (memcmp(was, TSEL->p, sizeof was))
+                r = 4;
+            fm1_ms += 1000;
+            dc_knob(1);
+            fm6_poll();
+            if (r) {
+                printf("  DICE %s style %u dose %u: %u\n", ENGINES[e]->name, dc.style, dc.dose, r);
+                ok = 0;
+            }
+        }
+    }
+    pv_req = 0;
+    bad += check("DICE: every engine, STYLE and DOSE in range, in tune, undone exactly", ok);
+    return bad;
+}
+
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }
