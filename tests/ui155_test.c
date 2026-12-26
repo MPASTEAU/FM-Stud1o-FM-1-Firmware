@@ -1493,9 +1493,77 @@ static int sound_again(void)
     return bad;
 }
 
+/* (Dah) a hold recorded: round the whole loop, never struck again; STOP lets every hold go; PLAY brings the recorded one
+ * back at once, wherever in the loop it was pressed; one latched before PLAY is recorded from step 1; the ARP's too let go */
+static int hold_rec(void)
+{
+    int bad = 0, ok, md;
+    uint32_t a, b, i, q;
+    for (md = 0; md < 6; md++) {                        /* QUANTIZE ON / 50 %; pressed together, apart, before PLAY */
+        ui_power_on();
+        ms_reset();
+        song.playing = 0;
+        song.g[G_BPM] = 120;
+        track_select(0);
+        set_engine(0); dr_run(20);
+        TSEL->p[P_VOICE] = V_POLY;
+        TSEL->p[P_AHOLD] = 1;
+        TSEL->p[P_AMODE] = 0;
+        TSEL->p[P_SUS] = 127;
+        TSEL->p[P_SQNT] = md & 1 ? 3 : 1;
+        TSEL->p[P_SLEN] = 16;
+        memset(TSEL->step, 0, sizeof TSEL->step);
+        go_home(); frame(); song.octave = 0;
+        q = (uint32_t)md / 2u;
+        song.rec = 1;
+        if (q == 2u) {
+            key_down(ms_down(60)); key_up(ms_down(60)); key_down(ms_down(67)); key_up(ms_down(67)); dr_run(4);
+        }
+        cin_wait = q == 2u;                             /* (COUNT-IN NOTE: the hold is the note) */
+        cin_bars = 0;
+        transport_req = 1;
+        dr_run(920);
+        ok = song.playing && (q == 2u || TSEL->seq_idx >= 4u);
+        if (q < 2u) {
+            key_down(ms_down(60)); key_up(ms_down(60));
+            if (q) dr_run(700);
+            key_down(ms_down(67)); key_up(ms_down(67));
+        }
+        dr_run(4);
+        a = dr_age(0, 60); b = dr_age(0, 67);
+        dr_run(9000);
+        ok &= a && b && dr_age(0, 60) == a && dr_age(0, 67) == b && trk_gates(0) == 2u;
+        ok &= q < 2u || (st_kind(&TSEL->step[0]) == ST_NOTE && TSEL->step[0].n == 2u);
+        song.rec = 0;
+        transport_req = 2; dr_run(4);
+        ok &= !trk_gates(0) && !sus_any(0);
+        for (i = 0; i < 2u; i++) {
+            transport_req = 1; dr_run(3);
+            a = dr_age(0, 60); b = dr_age(0, 67);
+            ok &= a && b && trk_gates(0) == 2u;
+            dr_run(9000);
+            ok &= dr_age(0, 60) == a && dr_age(0, 67) == b && trk_gates(0) == 2u;
+            transport_req = 2; dr_run(4);
+            ok &= !trk_gates(0);
+        }
+        if (!ok) printf("  hold recorded, case %d: a %u b %u gates %u\n", md, a, b, trk_gates(0));
+        bad += check(q == 2u ? "HOLD recorded: latched before PLAY, from step 1; STOP lets go, PLAY brings it back" :
+                     q ? "HOLD recorded: two keys apart: round the loop, not struck again; STOP, PLAY" :
+                         "HOLD recorded: a chord in the middle: round the loop, not struck again; STOP, PLAY", ok);
+    }
+    TSEL->p[P_AMODE] = 1; dr_run(2);
+    key_down(ms_down(60)); key_up(ms_down(60)); dr_run(10);
+    ok = TSEL->nheld == 1u;
+    memset(TSEL->step, 0, sizeof TSEL->step);
+    transport_req = 1; dr_run(50); transport_req = 2; dr_run(4);
+    ok &= !TSEL->nheld;
+    bad += check("HOLD: STOP lets the ARP's go too", ok);
+    return bad;
+}
+
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds() + sound_again();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds() + sound_again() + hold_rec();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }

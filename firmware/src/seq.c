@@ -1645,6 +1645,14 @@ static void live_reset(void)                       /* (Dah) LIVE: PLAY and STOP:
         }
     }
 }
+static int cin_has(uint32_t i, uint32_t n)          /* the count-in kept note n of track i */
+{
+    uint32_t k;
+    for (k = 0; k < cin_n[i]; k++)
+        if (cin_note[i][k] == n)
+            return 1;
+    return 0;
+}
 static void seq_start(void)
 {
     uint32_t i;
@@ -1664,6 +1672,17 @@ static void seq_start(void)
         if (t->p[P_LTRIG] && t->p[P_LSYNC])        /* LFO 2 FREE + SYNC: in time with the bars from PLAY */
             t->lfo_ph = (uint32_t)t->p[P_LPHASE] << 25;
     }
+    for (i = 0; i < NTRK; i++)                     /* (Dah) armed, holds latched before PLAY: recorded from step 1 */
+        if (((song.rec >> i) & 1u) && sus_any(i) && !sus_is_cut(i)) {
+            uint32_t n;
+            for (n = 0; n < 128u && cin_n[i] < 4u; n++)
+                if (sus_held(i, n) && !cin_has(i, n)) {
+                    cin_note[i][cin_n[i]] = (uint8_t)n;
+                    cin_up[i] &= (uint8_t)~(1u << cin_n[i]);
+                    cin_vel[i][cin_n[i]++] = 100;
+                    cin_flush = 1;
+                }
+        }
     chain_seek();                                  /* (Dah: a song from its GRID: into its section) */
     song.tick = 0;
     beat_pos = 0; beat_n = 0;                      /* the ARP LED's beat from the top too */
@@ -1744,6 +1763,15 @@ static void seq_stop(void)
         trk[i].rat_left = 0;
         trk[i].nd_late = trk[i].nd_early = ND_NONE;   /* (a nudged step not played yet: not after the stop) */
         trk[i].nd_fired = 0;
+        if (sus_any(i) || trk[i].p[P_AHOLD]) {      /* (Dah) the holds with it: what is recorded, PLAY brings back */
+            if (sus_any(i))
+                sus_off(&trk[i]);
+            if (!trk[i].arp_phys) {
+                trk[i].nheld = 0;
+                if (trk[i].arp_note)
+                    arp_silence(&trk[i]);
+            }
+        }
     }
     chain_stop();
     motion_end();
@@ -1816,9 +1844,20 @@ static __attribute__((noinline)) int seq_same_next(const track_t *t, uint32_t id
 }
 /* (overlaps) the notes sounding (seq_notes, the first four) that the step after, nx, says go on (core.h st_cont: its
  * notes as they play, QNT SEQ's snap): bit k, seq_notes[k]. Not inlined: once a step, only before such a step */
-static __attribute__((noinline)) uint32_t seq_goes_on(const track_t *t, const step_t *nx, uint32_t qseq, int32_t qtrn)
+/* (Dah) a HOLD track: also those of `on` (seq_notes bits: held into the step playing) that nx starts anew: a hold round
+ * the loop comes back to the step it was pressed on, not struck again there */
+static __attribute__((noinline)) uint32_t seq_goes_on(const track_t *t, const step_t *nx, uint32_t qseq, int32_t qtrn, uint32_t on)
 {
     uint32_t c = st_cont(nx), i, j, m = 0, x;
+    if (on && st_kind(nx) == ST_NOTE && !nx->hit && step_ratchet(nx) < 2u)
+        for (i = 0; i < nx->n && i < 4u; i++) {
+            x = nx->note[i];
+            if (qseq)
+                x = (uint32_t)clamp(scale_snap(t, (int32_t)x + qtrn), 0, 127);
+            x = (uint32_t)clamp((int32_t)x + ms_of(t), 0, 127);
+            for (j = 0; j < t->seq_n && j < 4u; j++)
+                m |= t->seq_notes[j] == x ? on & 1u << j : 0u;
+        }
     for (i = 0; i < nx->n && i < 4u; i++) {
         if (!((c >> i) & 1u))
             continue;
@@ -1875,6 +1914,7 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
     uint32_t next_tie = st_kind(seq_at(t, (idx + 1u) % len)) == ST_TIE;
     uint32_t hits = step_ratchet(s);
     uint8_t nn[4 + NLANE], vv[4 + NLANE];           /* the notes it plays: its notes, then its hits */
+    uint32_t sus = (uint32_t)sus_on(t), was = t->seq_keep & 15u;   /* (a HOLD track; what went on into this step) */
     uint32_t m = 0, sk = 0, sl, over, cm = skip & (SEQ_REP | SEQ_AGAIN) ? 0u : st_cont(s), kin = 0, nz = 0, late = 0, fo;
     const step_t *nx;
     /* QNT SEQ: the step's notes (not the lane hits) snap to the scale as they play; never on a drum kit, the slices
@@ -1903,13 +1943,13 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
                                                      * slide out); what the step after says goes on, goes on */
                 t->seq_off = fine;
                 t->seq_hold = t->tie_over = 0;
-                t->seq_keep = (uint8_t)(nx && st_cont(nx) ? seq_goes_on(t, nx, qseq, qtrn) : 0u);
+                t->seq_keep = (uint8_t)(nx && st_cont(nx) ? seq_goes_on(t, nx, qseq, qtrn, 0) : 0u);
                 return;
             }
             if (nx && st_cont(nx) && !(s->flags & SF_SLIDE) && !next_tie) {   /* (overlaps) into a step that says
                                                          * which go on: those, the others end at the gate */
                 t->seq_hold = t->tie_over = 0;
-                t->seq_keep = (uint8_t)seq_goes_on(t, nx, qseq, qtrn);
+                t->seq_keep = (uint8_t)seq_goes_on(t, nx, qseq, qtrn, sus ? 15u : 0u);
                 return;
             }
             uint32_t into = nx && st_kind(nx) == ST_NOTE && nx->n && !nx->hit;   /* (Dah) a note comes next */
@@ -1943,13 +1983,14 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
         x = nn[m];
         vv[m] = (uint8_t)vel;
         sk |= ((skip >> i) & 1u) << m;
-        if ((cm >> i) & 1u) {                       /* (overlaps) a note going on: sounding, it is not struck again;
-                                                     * not sounding (cut before, the keys' own), it stays silent */
+        if (((cm >> i) & 1u) || sus) {              /* (overlaps) a note going on: sounding, it is not struck again;
+                                                     * not sounding (cut before, the keys' own), it stays silent (Dah: on
+                                                     * a HOLD track it starts: PLAY, in the middle of a hold) */
             for (j = 0; j < t->seq_n && t->seq_notes[j] != x; j++)
                 ;
-            if (j < t->seq_n)
+            if (j < t->seq_n && (((cm >> i) & 1u) || (was >> j & 1u)))
                 kin |= 1u << m;
-            else
+            else if (!sus)
                 nz |= 1u << m;
         }
         m++;
@@ -2011,7 +2052,7 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
         late = 0;
     }
     nx = !t->seq_hold && hits == 1u ? seq_next_step(t, idx, len) : 0;   /* (overlaps) the next step's: they go on */
-    t->seq_keep = (uint8_t)((nx && st_cont(nx) ? seq_goes_on(t, nx, qseq, qtrn) : 0u) | (hits == 1u ? late & 15u : 0u) << 4);
+    t->seq_keep = (uint8_t)((nx && (st_cont(nx) || (sus && late)) ? seq_goes_on(t, nx, qseq, qtrn, sus ? late & 15u : 0u) : 0u) | (hits == 1u ? late & 15u : 0u) << 4);
 }
 
 /* (Dah) a POLY chord slid into (SLIDE on the step before): the old notes and the new ones each low to high, in pairs,
@@ -2271,7 +2312,8 @@ static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32
                                                      * struck again takes anew */
             uint32_t k, n;
             for (k = 0; k < t->rh_n; k++)
-                if (rp[i].st[k] || ((rp[i].go >> k) & 1u)) {   /* (one struck just before step 1: this pass's) */
+                if (!sus_held(i, (uint32_t)clamp((int32_t)t->rh_note[k] + ms_of(t), 0, 127)) &&   /* (a hold: on round) */
+                    (rp[i].st[k] || ((rp[i].go >> k) & 1u))) {   /* (one struck just before step 1: this pass's) */
                     n = t->rh_note[k];
                     arp_remove(t, n);
                     trk_note_off(t, n);
@@ -2357,7 +2399,10 @@ static void seq_tick(track_t *t, uint32_t n)
             }
         }
         seq_enter(t, top, len);
-        if (t->p[P_SQNT] == 1 && !t->nd_fired)
+        if (!t->seq_idx && (top || (sus_end >> trk_index(t) & 1u)) && sus_on(t) && st_kind(seq_at(t, 0)) == ST_TIE) {
+            t->nd_fired = 0;                        /* (Dah) PLAY, a pattern picked: a hold round the loop from its start on */
+            drone_again(t);
+        } else if (t->p[P_SQNT] == 1 && !t->nd_fired)
             seq_play(t, t->seq_idx, period);        /* QUANTIZE ON: every step on its start, as before 1.2 */
         else
             seq_nd_start(t, period, len);
@@ -2410,6 +2455,13 @@ static track_t *midi_track(uint32_t ch)
 #include "midi_control.c"
 #include "midi_clock.c"
 
+static int cin_holds(void)                         /* (Dah) COUNT-IN NOTE: an armed track holds notes already: they are it */
+{
+    uint32_t i, h = 0;
+    for (i = 0; i < NTRK; i++)
+        h |= ((song.rec >> i) & 1u) && sus_any(i) && !sus_is_cut(i);
+    return (int)h;
+}
 /* the count-in: its first beat now (accented) */
 static __attribute__((noinline)) void cin_begin(void)
 {
@@ -2525,7 +2577,7 @@ static void events_block(uint32_t n)
             midi_clock_transport(0xFAu, fm1_ms);
         else if (cin_left)
             ;                                       /* counting in already (the UI's PLAY stops it: seq_counting) */
-        else if ((cin_bars || cin_wait) && song.rec && !song.playing && !chain.armed)
+        else if ((cin_bars || (cin_wait && !cin_holds())) && song.rec && !song.playing && !chain.armed)
             cin_begin();                            /* recording from stop: the count-in first */
         else
             seq_start();
