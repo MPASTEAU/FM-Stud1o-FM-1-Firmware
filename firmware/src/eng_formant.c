@@ -79,6 +79,7 @@ typedef struct {
     uint32_t w, lph[2], time;
     int32_t d[3];                                       /* each tap's delay at the end of the last block, Q8 samples */
     uint32_t on[NVOICE];                                /* each voice's note-on, in blocks (its vibrato's onset) */
+    uint32_t quiet;                                     /* samples of silence written in a row: FE_LEN, the line is empty */
 } fmt_mem_t;
 static fmt_mem_t *fmt_of(const track_t *t) { return (fmt_mem_t *)ENG_MEM(t - trk); }
 static int fmt_choir(const track_t *t) { return t->p[P_VOICE] == V_POLY; }
@@ -86,30 +87,41 @@ static void formant_post(track_t *t, int32_t *out, uint32_t n)
 {
     fmt_mem_t *M = fmt_of(t);
     uint32_t i, k, w = M->w;
-    int32_t d0[3], dq[3];
+    int32_t wet[CTL], any = 0;
     M->time++;
     M->lph[0] += 1963458u;                              /* 0.63 Hz, a block of 32 */
     M->lph[1] += 19011260u;                             /* 6.1 Hz */
-    for (k = 0; k < 3u; k++) {
+    M->w = w + n;
+    for (i = 0; i < n; i++)
+        any |= out[i];
+    if (!any && M->quiet >= FE_LEN) {                   /* (Dah) nothing in, nothing left in the line: nothing out (it ran on
+                                                         * in silence, 5 % of a core a track) */
+        M->d[0] = M->d[1] = M->d[2] = 0;
+        return;
+    }
+    M->quiet = any ? 0 : M->quiet + n;
+    for (i = 0; i < n; i++) {
+        M->buf[(w + i) & (FE_LEN - 1u)] = (int16_t)clamp(out[i] >> 2, -32768, 32767);
+        wet[i] = 0;
+    }
+    if (!fmt_choir(t)) {
+        M->d[0] = M->d[1] = M->d[2] = 0;
+        return;
+    }
+    for (k = 0; k < 3u; k++) {                          /* a tap over the block (all of it written: 300 samples behind) */
         int32_t d1 = (400 << 8) + ((sine_i(M->lph[0] + k * 1431655765u) * 66) >> 7) +
                      ((sine_i(M->lph[1] + k * 1431655765u) * 11) >> 7);
-        d0[k] = M->d[k] ? M->d[k] : d1;
-        dq[k] = n ? (d1 - d0[k]) / (int32_t)n : 0;
+        int32_t d = M->d[k] ? M->d[k] : d1, dq = n ? (d1 - d) / (int32_t)n : 0;
+        const int16_t *buf = M->buf;
         M->d[k] = d1;
-    }
-    for (i = 0; i < n; i++) {
-        int32_t x = out[i], wet = 0;
-        M->buf[w & (FE_LEN - 1u)] = (int16_t)clamp(x >> 2, -32768, 32767);
-        for (k = 0; k < 3u; k++) {
-            int32_t d = d0[k] + dq[k] * (int32_t)i, di = d >> 8, fr = d & 255;
-            int32_t a = M->buf[(w - (uint32_t)di) & (FE_LEN - 1u)], b = M->buf[(w - (uint32_t)di - 1u) & (FE_LEN - 1u)];
-            wet += a + (((b - a) * fr) >> 8);
+        for (i = 0; i < n; i++, d += dq) {
+            uint32_t at = w + i - (uint32_t)(d >> 8);
+            int32_t a = buf[at & (FE_LEN - 1u)], b = buf[(at - 1u) & (FE_LEN - 1u)];
+            wet[i] += a + (((b - a) * (d & 255)) >> 8);
         }
-        if (fmt_choir(t))
-            out[i] = ((x + (wet << 2)) * 13) >> 5;      /* dry + the three taps, about the level of the dry alone */
-        w++;
     }
-    M->w = w;
+    for (i = 0; i < n; i++)
+        out[i] = ((out[i] + (wet[i] << 2)) * 13) >> 5;  /* dry + the three taps, about the level of the dry alone */
 }
 #if FELUCCA_CPU2
 /* breath noise: an xorshift for all a part's voices (one per part, as the two cores render parts at once) */

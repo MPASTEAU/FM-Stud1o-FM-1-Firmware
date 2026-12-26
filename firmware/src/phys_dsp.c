@@ -401,13 +401,13 @@ static __attribute__((noinline)) void px_memb_block(px_modal_blk_t *B, px_modal_
  * once a strike has rung out), then the modes */
 static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, int32_t *aux, uint32_t n)
 {
-    uint32_t i, k, nm = B->n;
+    uint32_t i, k, nm = B->n, lit = B->dust_thr || B->strike || M->e1 || M->e2;
     int32_t x[32];
     if (n > 32u)
         n = 32u;
     for (i = 0; i < n; i++)                              /* (no else below: a cold block after the function, */
         aux[i] = x[i] = 0;                               /* jumping back, reads as a loop to the budget) */
-    if (B->dust_thr || B->strike || M->e1 || M->e2) {
+    if (lit) {
         int32_t e1 = M->e1, e2 = M->e2, t, bp, big = 0;
         uint32_t rs = M->rng;
         const px_svf_t ex = B->ex;
@@ -436,6 +436,14 @@ static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, i
         M->e2 = px_clamp(e2, -(1 << 30), 1 << 30);
         M->rng = rs;
     }
+    /* (Dah) the modes gone below -108 dB, nothing striking them any more: at rest, the highest first (they die first): not
+     * run until the next strike */
+    if (!lit)
+        for (k = 0; k < nm; k++)
+            if (M->s[k][0] < 17 && M->s[k][0] > -17 && M->s[k][1] < 17 && M->s[k][1] > -17)
+                M->s[k][0] = M->s[k][1] = 0;
+    while (!lit && nm && !(M->s[nm - 1u][0] | M->s[nm - 1u][1]))
+        nm--;
     for (i = 0; i < n; i++) {                            /* the modes, band-pass */
         int64_t acc = 0;
         const px_mode_t *c = B->m;
