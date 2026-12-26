@@ -918,6 +918,7 @@ static int project_restore_runtime(const project_t *input)
     panic_req = (1u << NTRK) - 1u;
     fm1_irq_off();                                      /* the audio ISR must not see half a project */
     seq_stop();
+    ms_reset();                                         /* (the MASTER's move and cut: performance state) */
     transport_req = 0;
     chain_config = p->chain;
     motion = p->motion;

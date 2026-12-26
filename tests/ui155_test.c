@@ -1334,9 +1334,120 @@ static int drone(void)
     return bad;
 }
 
+/* (Dah) the MASTER's keys: the linked tracks' holds moved, cut, brought back; the root lit; an unlinked track left alone;
+ * a drone pattern moved in its middle, its steps as written; recorded, the notes without the move */
+static uint32_t ms_down(uint32_t note)                  /* FM-1 key of a MIDI note */
+{
+    return note - 53u - 12u * (uint32_t)song.octave;
+}
+static void ms_hit(uint32_t note)
+{
+    key_down(ms_down(note)); frame(); key_up(ms_down(note)); frame(); dr_run(4);
+}
+static int master_holds(void)
+{
+    int bad = 0, ok;
+    uint32_t p, h;
+    ui_power_on();
+    ms_reset();
+    song.playing = 0;
+    song.octave = 0;
+    for (p = 0; p < 3u; p++) {
+        track_select(p); song.octave = 0;
+        set_engine(0);
+        TSEL->p[P_VOICE] = V_POLY;
+        TSEL->p[P_AHOLD] = 1;
+        TSEL->p[P_SUS] = 127;
+    }
+    go_home(); frame(); dr_run(8);
+    track_select(0); song.octave = 0; frame(); dr_run(2); ms_hit(60); ms_hit(67);
+    track_select(1); song.octave = 0; frame(); dr_run(2); ms_hit(60); ms_hit(64);
+    track_select(2); song.octave = 0; frame(); dr_run(2); ms_hit(72);
+    trkx[2].rsv |= MS_UNLINK;
+    mx_master = 1; frame(); dr_run(2);
+    ok = ms_page() && ms_root(&h) == 0u && h == 4u && ms_lit() == 60u;
+    ms_hit(65);                                         /* C to F: up 5 */
+    ok &= dr_age(0, 65) && dr_age(0, 72) && dr_age(1, 65) && dr_age(1, 69) && !dr_age(0, 60) && !dr_age(1, 64);
+    ok &= dr_age(2, 72) && ms_shift() == 5 && ms_lit() == 65u && !ms_sh[2];
+    bad += check("MASTER: a key moves the linked tracks' holds by as much, the root lit; the other track left alone", ok);
+    ms_hit(65);                                         /* the key lit: cut */
+    ok = !trk_gates(0) && !trk_gates(1) && trk_gates(2) == 1u && ms_cut() && ms_lit() == 65u;
+    ms_hit(62);                                         /* back, on D */
+    ok &= dr_age(0, 62) && dr_age(0, 69) && dr_age(1, 62) && dr_age(1, 66) && !ms_cut() && ms_shift() == 2;
+    ms_hit(62);
+    ms_hit(62);
+    ok &= trk_gates(0) == 2u && ms_shift() == 2;
+    bad += check("MASTER: the key lit cuts them, a key brings the same chords back from it", ok);
+    btn_down(B_OCTDN); frames(700); btn_up(B_OCTDN); frame(); dr_run(4);
+    ok = !trk_gates(0) && !trk_gates(1) && !trk_gates(2) && !ui.confirm;
+    btn_down(B_OCTUP); frames(700); btn_up(B_OCTUP); frame(); dr_run(4);
+    ok &= !ms_shift() && song.octave == 0;
+    ms_knob(3, 1); dr_run(4);
+    ok &= dr_age(0, 60) && dr_age(0, 67) && dr_age(1, 64) && !trk_gates(2);
+    ms_knob(2, 3); dr_run(4);
+    ok &= dr_age(0, 63) && ms_shift() == 3;
+    ms_knob(2, -3); dr_run(4);
+    bad += check("MASTER: OCT- held cuts every track, OCT+ held shift 0; KNOB 4 back, KNOB 3 the shift", ok);
+    song.g[G_ROUTE] = ROUTE_SEL; dr_run(2);             /* MIDI IN: the nearest octave first, then as played */
+    midi_note_event(0, 43, 100); midi_note_event(0, 43, 0); dr_run(4);
+    ok = ms_shift() == -5 && dr_age(0, 55);
+    midi_note_event(0, 48, 100); midi_note_event(0, 48, 0); dr_run(4);
+    ok &= !ms_shift() && dr_age(0, 60) && !trk_gates(2);
+    bad += check("MASTER: a MIDI keyboard (ROUT SEL) does the same", ok);
+    /* a drone pattern, its own steps left as written */
+    ui_power_on();
+    ms_reset();
+    song.playing = 0;
+    song.octave = 0;
+    track_select(0);
+    set_engine(0); dr_run(8);
+    TSEL->p[P_VOICE] = V_POLY;
+    TSEL->p[P_AHOLD] = 1;
+    TSEL->p[P_SUS] = 127;
+    dr_pat(TSEL, 16, 60, 64);
+    go_home();
+    transport_req = 1;
+    dr_run(700);
+    mx_master = 1; frame();
+    song.octave = 0;
+    ok = ms_lit() == 60u;
+    ms_hit(64);                                         /* C E to E G#: E goes on */
+    ok &= dr_age(0, 64) && dr_age(0, 68) && !dr_age(0, 60) && trk_gates(0) == 2u;
+    p = dr_age(0, 68);
+    dr_run(3000);
+    ok &= dr_age(0, 68) == p && trk_gates(0) == 2u && TSEL->step[0].note[0] == 60u;
+    ms_hit(64); dr_run(3000);
+    ok &= !trk_gates(0);
+    ms_hit(60); dr_run(2);
+    ok &= trk_gates(0) == 2u && dr_age(0, 60);
+    bad += check("MASTER: a drone pattern moved, cut and back in its middle, over the loop; its steps as written", ok);
+    ms_hit(62);
+    mx_master = 0; frame();
+    TSEL->p[P_AHOLD] = 0;
+    memset(TSEL->step, 0, sizeof TSEL->step);
+    dr_run(2800);
+    song.rec = 1;
+    key_down(ms_down(67)); dr_run(300); key_up(ms_down(67)); dr_run(20);
+    song.rec = 0;
+    for (p = 0, h = 0; p < 16u; p++)
+        if (st_kind(&TSEL->step[p]) == ST_NOTE && TSEL->step[p].n)
+            h = TSEL->step[p].note[0];
+    ok = h == 65u;
+    dr_run(2756 - 320);
+    for (p = 0, h = 0; p < 2800u; p++) {
+        dr_run(1);
+        h |= dr_age(0, 67) != 0u;
+    }
+    ok &= h;
+    transport_req = 2; dr_run(8);
+    ms_reset();
+    bad += check("MASTER: a note recorded on a moved track plays back as it was played", ok);
+    return bad;
+}
+
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }

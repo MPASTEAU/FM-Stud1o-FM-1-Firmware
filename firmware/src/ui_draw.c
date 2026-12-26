@@ -650,6 +650,7 @@ static void home_foot(void)
                                      {{KC_OCTDN, "(HOLD) DEL"}},       /* (Dah) MIXER: OCT- held deletes the (last) track.
                                                          * Never SELECT, ALGORITHM, PRESETS or a knob: the cards say them */
                                      {{KC_PRESETS, "VOLUME"}, {KC_PLAY, "(HOLD) LIVE"}}};   /* (Dah) LIVE */
+    static const khint_t KM[2] = {{KC_OCTDN, "(HOLD) CUT"}, {KC_OCTUP, "(HOLD) 0"}};   /* (Dah) the MASTER */
     uint32_t hk = live_on() ? 6u : ui.home ? 0u : cur_page()->graph == GR_TRK ? 4u : cur_page()->fam != FAM_FX ? 5u :
                   cur_page()->id[0] == P_FXORD ? 1u : fx_has_next() ? 3u : 2u;
     if (mx_master)
@@ -661,6 +662,11 @@ static void home_foot(void)
         kh[0] = (khint_t){KC_OCTUP, "ADD EFFECT"};
         n = 1u;
         ok = 1u;
+    } else if (ms_page()) {
+        kh[0] = KM[0];
+        kh[1] = KM[1];
+        n = 2u;
+        ok = 3u;
     } else if (!hk && help && (n = help_parse(help, kh, hp, sizeof hp)) != 0u) {   /* (Dah) HOME entered, HELP ON: its
                                                          * hint a while (the tempo, the MENU), then its keys */
         ok = 7u;
@@ -1649,6 +1655,18 @@ static void draw_columns_in(void)
             fmt_int(val, (int32_t)ps_num(song.sel));
         draw_column(2, "PAT", val, "", VAL(2u), -1, ICON_AUTO);
         draw_column(3, "FOLLOW", hvw.nofollow ? "OFF" : "ON", "", hvw.nofollow ? T_DIM : VAL(3u), -1, ICON_AUTO);
+        return;
+    }
+    if (ms_page()) {                                    /* (Dah) the MASTER: TRACK LINK SHIFT HOLDS */
+        uint32_t i = ms_cur(), lk = (uint32_t)ms_linked(i), cut = ms_cut();
+        int32_t sh = ms_shift();
+        fmt_int(val, (int32_t)i + 1);
+        draw_column(0, "TRACK", val, "", VAL(0u), (int32_t)(i * 1000u / (trk_count() > 1u ? trk_count() - 1u : 1u)), ICON_NONE);
+        draw_column(1, "LINK", ms_fixed(&trk[i]) ? "--" : lk ? "ON" : "OFF", "", lk ? VAL(1u) : T_DIM, lk ? 1000 : 0, ICON_NONE);
+        val[0] = '+';
+        fmt_int(val + (sh > 0), sh);
+        draw_column(2, "SHIFT", val, "st", VAL(2u), (sh + 48) * 1000 / 96, ICON_NONE);
+        draw_column(3, "HOLDS", cut ? "CUT" : "ON", "", cut ? T_DIM : VAL(3u), cut ? 0 : 1000, ICON_NONE);
         return;
     }
     if (ui.home) {

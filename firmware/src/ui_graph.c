@@ -3227,6 +3227,59 @@ static void draw_live(void)
     }
     rack_row(k);
 }
+/* (Dah) the MASTER on HOME: the root of what the linked tracks hold, large, how many notes and how far they were moved;
+ * under it the project's tracks: linked in their colour, not DIM; the one picked ringed; a bar over those holding */
+static void draw_master(void)
+{
+    uint32_t held, r, k, n = trk_count(), cut = ms_cut(), lit, sig;
+    int32_t h = (int32_t)graph_h(), p = TR_W / (int32_t)NTRK, w = p - 4, bh = w + 40, y = 30, x;   /* (two canvases: the root, the tracks) */
+    char b[24], c[12];
+    r = ms_root(&held);
+    lit = ms_lit();
+    sig = 0x4D535452u + r * 31u + held * 131u + cut * 7u + lit * 7919u + ms_cur() * 104729u + n * 13u + (uint32_t)ux.gen * 3u;
+    for (k = 0; k < NTRK; k++)
+        sig = sig * 31u + (uint32_t)ms_linked(k) + (uint32_t)(ms_sh[k] + 64) * 4u +
+              2u * (uint32_t)((sus_any(k) || trk[k].nheld) && !sus_is_cut(k)) + 1024u * (uint32_t)ms_fixed(&trk[k]);
+    if (!ui.force && sig == ui.graph_sig)
+        return;
+    ui.graph_sig = sig;
+    cv_begin(240, (uint32_t)(h - bh), T_BG);
+    cv_rrect(3, 0, TR_W, h, 5, T_SURF, T_BG);
+    str_cpy(b, N_NOTE[lit % 12u], sizeof b);
+    cv_text_in(0, 14, 240, &AF_L, b, cut ? T_DIM : T_TEXT, T_SURF);
+    if (cut)
+        str_cpy(b, "CUT: PRESS A KEY", sizeof b);
+    else if (!held)
+        str_cpy(b, "NOTHING HELD", sizeof b);
+    else {
+        fmt_int(b, (int32_t)held);
+        str_cpy(b + str_len(b), held > 1u ? " NOTES HELD" : " NOTE HELD", 14);
+    }
+    cv_text_in(0, 52, 240, &AF_S, b, T_MID, T_SURF);
+    cv_blit(0, graph_y());
+    cv_begin(240, (uint32_t)bh, T_BG);
+    cv_rrect(3, -20, TR_W, bh + 20, 5, T_SURF, T_BG);
+    for (k = 0; k < n; k++) {
+        uint32_t on = (uint32_t)ms_linked(k), sel = k == ms_cur(), hd = (sus_any(k) || trk[k].nheld) && !sus_is_cut(k);
+        uint16_t col = on ? ux.trk[k] : T_RAISE;
+        x = 3 + (TR_W - (int32_t)n * p) / 2 + (int32_t)k * p + 2;
+        if (sel)
+            cv_rrect(x - 2, y - 2, w + 4, w + 4, 5, T_TEXT, T_SURF);
+        cv_rrect(x, y, w, w, 4, col, sel ? T_TEXT : T_SURF);
+        c[0] = (char)('1' + k);
+        c[1] = 0;
+        GFX_HOOK_ALIGN(x, y, x + w, y + w, AL_HV, "master track digit centred");
+        cv_text_in(x, y + CAP_IN(S, w), w, &AF_S, c, on ? T_INK : T_MID, col);
+        if (hd)
+            cv_rrect(x + 4, y - 8, w - 8, 3, 1, on ? ux.trk[k] : T_DIM, T_SURF);
+        if (ms_sh[k]) {
+            c[0] = '+';
+            fmt_int(c + (ms_sh[k] > 0), ms_sh[k]);
+            cv_text_in(x - 2, y - 24, w + 4, &AF_S, c, T_MID, T_SURF);
+        }
+    }
+    cv_blit(0, graph_y() + (uint32_t)(h - bh));
+}
 static void draw_home_tracks(void)
 {
     uint32_t c;
@@ -3655,6 +3708,10 @@ static void draw_graph_in(void)
     }
     if (live_on()) {                                 /* (Dah) LIVE */
         draw_live();
+        return;
+    }
+    if (ms_page()) {                                 /* (Dah) the MASTER */
+        draw_master();
         return;
     }
     if (ui.home && home_tracks()) {                  /* MENU > HOME TRACKS (1.3) */

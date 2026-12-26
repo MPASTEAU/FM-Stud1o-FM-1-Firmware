@@ -148,6 +148,12 @@ static void midi_note_event(uint32_t ch, uint32_t note, uint32_t vel)
 {
     midi_channel_t *c = midi_channel(ch);
     uint32_t id = midi_notes[ch][note] & 0x7Fu;
+    if (vel && kb_master == 2u && ch != 9u && midi_slot(ch) < 0) {   /* (Dah) SEL, the MASTER picked: its keys */
+        if (id)
+            midi_release(ch, note);
+        ms_key(note, 2);
+        return;
+    }
     if (vel) {
         track_t *t = midi_track(ch);
         uint32_t i;

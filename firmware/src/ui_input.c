@@ -255,7 +255,7 @@ static uint32_t play_leds(void)
             }
         m |= hit << k;
     }
-    for (i = trk_index(t), k = 0; sus_any(i) && k < 27u; k++) {   /* (Dah) SUSTAIN: the keys latched */
+    for (i = trk_index(t), k = 0; sus_any(i) && !sus_is_cut(i) && k < 27u; k++) {   /* (Dah) SUSTAIN: the keys latched */
         note = kb_map(t, k);
         m |= (uint32_t)(note < 128u && sus_bit(SUS_ROOT(i), note)) << k;
     }
@@ -535,6 +535,15 @@ static void ui_leds(void)
         for (c = 0; c < FM1_NCOL; c++)
             nl[c] = nd[c] = nm[c] = nb[c] = nh[c] = 0;
         led_put(nb, panel.btn[B_FX], 1);
+        if (!name_on() && !live_on()) {                 /* its keys: the root lit, breathing while the holds are cut */
+            int32_t kk = (int32_t)ms_shown(ms_lit()) - 53 - 12 * song.octave;
+            if (kk >= 0 && kk < 27)
+                led_put(ms_cut() ? nb : nl, 14u + (uint32_t)kk, 1);
+            for (c = 0; c < 27u; c++)
+                led_put(nd, 14u + c, (int32_t)c != kk);
+            led_put(nl, panel.btn[B_OCTDN], song.octave < 0);
+            led_put(nl, panel.btn[B_OCTUP], song.octave > 0);
+        }
     }
     if (song.playing || (seq_counting() && cin_pos < click_beat_len() / 4u))   /* counting in: green on each beat */
         nl[LED_PLAY_GREEN >> 3] |= (uint8_t)(1u << (LED_PLAY_GREEN & 7u));
@@ -586,6 +595,27 @@ static int32_t accel(uint32_t role, int32_t s, int32_t range)
     return s * (int32_t)acc_rate(role, s, range > 64 ? 8u : 4u);   /* (the cap) */
 }
 
+/* (Dah) the MASTER on HOME: KNOB 1 a track, 2 its LINK to the MASTER's keys, 3 the linked tracks' SHIFT, 4 their HOLDS cut
+ * (left) or back (right) */
+static void ms_knob(uint32_t k, int32_t s)
+{
+    uint32_t i = ms_cur();
+    if (k == 0u)
+        ms_sel = (uint8_t)clamp((int32_t)i + (s > 0 ? 1 : -1), 0, (int32_t)trk_count() - 1);
+    else if (k == 1u) {
+        if (ms_fixed(&trk[i]))
+            ui_message("NO PITCH THERE");
+        else
+            trkx[i].rsv = (uint8_t)((trkx[i].rsv & ~MS_UNLINK) | (s > 0 ? 0u : MS_UNLINK));
+    } else {
+        fm1_irq_off();                                  /* (the audio ISR takes them) */
+        if (k == 2u)
+            ms_rd = (int8_t)clamp(ms_rd + s, -48, 48);
+        else
+            ms_req = (uint8_t)((ms_req & ~(MSR_BACK | MSR_CUT)) | (s > 0 ? MSR_BACK : MSR_CUT));
+        fm1_irq_on();
+    }
+}
 /* MIXER page: KNOB 1 LEVEL, 2 PAN, 3 REV send, 4 MUTE of the selected track (right = ON, left = OFF: the
  * track itself is ALGORITHM's, on every page). Pattern length stays on SEQ. */
 static void tracks_edit(uint32_t slot, int32_t steps)
@@ -2383,16 +2413,22 @@ static void ui_input(void)
     save = btn_hold(&ui.save_t0, B_SAVE, now, !ui.menu && !ui.confirm);   /* (held: no tap) */
     if (((pressed >> panel.btn[B_OCTDN]) & 1u) && ((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) && ui.confirm)
         ui.save_t0 |= 2u;                               /* (Dah: OCT- cancels the dialog; SAVE let go is no tap then) */
-    kb_master = mx_master;                              /* (Dah: the MASTER picked: the keys silent, seq.c) */
+    kb_master = (uint8_t)(!mx_master ? 0u : ui.menu || ui.confirm || name_on() || live_on() ? 1u : 2u);   /* (2: its keys
+                                                         * the linked tracks' holds, seq.c ms_key) */
     if (mx_master && !ui.menu && !ui.confirm) {         /* .. FX, PLAY and FX's OCT+ OCT- REC only; ALGO leaves it */
-        uint32_t ok = 1u << panel.btn[B_FX] | 1u << panel.btn[B_PLAY];
+        uint32_t ok = 1u << panel.btn[B_FX] | 1u << panel.btn[B_PLAY] | 1u << panel.btn[B_HOME];
+        if (ui.home)
+            ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN];
         if (!ui.home && cur_page()->fam == FAM_FX)
             ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_REC];
-        if ((pressed & ~ok) || notes)
+        if (pressed & ~ok)
             cards_say("MASTER: FX ONLY", "TURN \x02" "ALGORITHM\nFOR A TRACK");
         pressed &= ok;
         notes = 0;
-        if (ui.home_t0) ui.home_t0 |= 2u;               /* (held: no tap, no hold) */
+        if (home == BT_TAP && !ui.home) {               /* (HOME: the MASTER's own page, its keys') */
+            go_home();
+            live_f = 0;
+        }
         if (ui.save_t0) ui.save_t0 |= 2u;
         if (ui.rec_t0 && !(ok >> panel.btn[B_REC] & 1u)) ui.rec_t0 |= 2u;
         home = save = BT_NONE;
@@ -2766,7 +2802,12 @@ static void ui_input(void)
         held = down && (int32_t)(fm1_ms - up_ms) >= 500;   /* (fm1_ms | 1 may be fm1_ms + 1: no wrap) */
         so = (uint8_t)(held && !ui.home && cur_page()->graph == GR_SONG);
         ro = (uint8_t)(held && roll_view_page());
-        ho = (uint8_t)(held && home_view_page());       /* (Dah: HOME's tracks, the same VIEW) */
+        if (held && ms_page() && !oct_up_used) {        /* (Dah) the MASTER: OCT+ held, every track back where it was */
+            oct_up_used = 1;
+            ms_req |= MSR_ZERO;
+            ui_message("SHIFT RESET");
+        }
+        ho = (uint8_t)(held && home_view_page() && !mx_master);       /* (Dah: HOME's tracks, the same VIEW) */
         if (so | ro | ho)
             oct_up_used = 1;                            /* (the VIEW opened: its release no octave) */
         {                                               /* (Dah) SONG: OCT- held 0.5 s, a section added */
@@ -2783,7 +2824,10 @@ static void ui_input(void)
                 dn_ms = fm1_ms | 1u;
             else if (!oct_dn_used && (int32_t)(fm1_ms - dn_ms) >= 500) {
                 oct_dn_used = 1;
-                if ((ui.home && !live_on()) || cur_page()->graph == GR_TRK) {   /* (Dah) MIXER, HOME (not LIVE): OCT- held, the track picked
+                if (ms_page()) {                        /* (Dah) the MASTER: every track's holds cut */
+                    ms_req |= MSR_CUT_ALL;
+                    ui_message("ALL HOLDS CUT");
+                } else if ((ui.home && !live_on()) || cur_page()->graph == GR_TRK) {   /* (Dah) MIXER, HOME (not LIVE): OCT- held, the track picked
                                                          * deleted (asked; any one, the ones after it one down) */
                     if (song.playing || chain_busy()) ui_message("STOP FIRST");
                     else if (trk_count() <= 1u) ui_message("ONE TRACK AT LEAST");
@@ -2910,6 +2954,12 @@ static void ui_input(void)
             else
                 roll_view_knob(k, s);
             oct_up_used = 1;
+            ui.hot_col = (uint8_t)k;
+            ui.hot_t = 40;
+            continue;
+        }
+        if (ms_page()) {
+            ms_knob(k, s);
             ui.hot_col = (uint8_t)k;
             ui.hot_t = 40;
             continue;

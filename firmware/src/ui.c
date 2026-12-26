@@ -572,7 +572,26 @@ static int chain_busy(void) { return chain.running || chain.armed; }
  * following (content px), FOLLOW (playing: the playhead held in the middle; on by default), the frame a section was
  * picked last (its block shown a while, then the playhead again) */
 #define SG_ZOOM0 24u
+static uint8_t ms_sel __attribute__((section(".pool")));   /* (Dah) the MASTER's page: the track picked */
 static uint8_t mx_master;                               /* (Dah) MIXER: the MASTER picked (SELECT past the last track) */
+/* (Dah) the MASTER on HOME: its page, the holds linked to its keys (seq.c ms_*) */
+static int ms_page(void) { return mx_master && ui.home && !live_on() && !ui.menu; }
+static uint32_t ms_cur(void) { return ms_sel < trk_count() ? ms_sel : 0u; }
+static uint32_t ms_cut(void)                            /* a linked track is cut */
+{
+    uint32_t k, c = 0;
+    for (k = 0; k < NTRK; k++)
+        c |= (uint32_t)(ms_linked(k) && sus_is_cut(k));
+    return c;
+}
+static int32_t ms_shift(void)                           /* the linked tracks' shift (the first one's) */
+{
+    uint32_t k;
+    for (k = 0; k < NTRK; k++)
+        if (ms_linked(k))
+            return ms_sh[k];
+    return 0;
+}
 static track_t *fx_tsel(void) { return mx_master ? &mtrk : TSEL; }   /* (Dah) FX's pages: the track's chain, the MASTER's */
 static uint8_t sg_pend, sg_prow;                         /* (Dah) SONG: 1 a section to add before sg_prow, 2 sg_prow to
                                                          * delete; OCT+ does it, OCT- drops it (blinking meanwhile) */
@@ -1820,6 +1839,7 @@ static void track_delete(uint32_t d)
         pg_del(d, k);
     }
     fm1_irq_off();
+    ms_reset();
     for (i = 0; i < NELEM(TD_ARR); i++)
         td_move(TD_ARR[i].p + d * TD_ARR[i].n, TD_ARR[i].p + (d + 1u) * TD_ARR[i].n, (n - 1u - d) * TD_ARR[i].n);
     for (k = d; k + 1u < n; k++) {                      /* (moved: silent, the engine's memory as at a switch) */
