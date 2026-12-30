@@ -13,9 +13,11 @@
  * Sized by the largest, PHYS (3 x SYMP's slot); an engine that needs more than ENG_MEM_PART grows it for
  * every part (x NPART of the pool). Zero-initialised pool section: main.c fm1_cstart clears it. */
 #define ENG_MEM_PART 12888u
-/* parts 1..2 (NPART_BIG) keep the region above; parts 3..8 a small one, ENG_MEM_SMALL (DRUM's lanes, the
- * largest of DRUM FM6 SLICE): PHYS and GRAIN play on tracks 1..2 only (eng_fits; the FM-1's RAM has no room for more
- * large regions with eight tracks) */
+/* two regions of that size (NPART_BIG), six small ones, ENG_MEM_SMALL (DRUM's lanes, the largest of DRUM FM6 SLICE): the
+ * FM-1's RAM has no room for more large ones with eight tracks. (Dah) Any two parts at a time play PHYS or GRAIN, whichever
+ * they are (eng_fits; up to then tracks 1 and 2 only): a part that needs a large region swaps its own with a part that
+ * holds one and does not need it (eng_region). eng_reg: part p's region, 0..1 large, 2..7 small, kept ^ p (all 0 at
+ * power-on: region p) */
 #define NPART_BIG 2u
 #define ENG_MEM_SMALL 2208u              /* (DRUM's eight lanes with the SYNTH voice's state; Dah: + their declick) */
 static union {
@@ -27,7 +29,10 @@ static union {
     uint8_t b[ENG_MEM_SMALL];
 } eng_mem_s[NPART - NPART_BIG] __attribute__((section(".pool")));
 static uint8_t eng_mem_owner[NPART];       /* engine index + 1 whose state is in the region, 0 = none (zeros) */
-#define ENG_MEM(p) ((p) < NPART_BIG ? (void *)eng_mem[p].b : (void *)eng_mem_s[(p) - NPART_BIG].b)   /* part p's region */
+static uint8_t eng_reg[NPART] __attribute__((section(".pool")));
+#define ENG_REG(p) ((uint32_t)eng_reg[p] ^ (uint32_t)(p))
+static inline void *eng_mem_at(uint32_t r) { return r < NPART_BIG ? (void *)eng_mem[r].b : (void *)eng_mem_s[r - NPART_BIG].b; }
+#define ENG_MEM(p) eng_mem_at(ENG_REG(p))   /* part p's region */
 #define ENG_MEM_FITS(name, size) _Static_assert((size) <= ENG_MEM_PART, name " state over ENG_MEM_PART")
 
 #include "eng_analog.c"   /* Felucca-Engines (MIT): ANALOG LOFI TRIO WHEEL NOISE */
@@ -82,8 +87,36 @@ static const engine_t *const ENGINES[NENGINES] = {
 
 /* a track's engine number as an index (the audio paths: a compare, cheaper than % NENGINES; a bad number: 0) */
 static inline uint32_t eng_idx(uint32_t e) { return e < NENGINES ? e : 0u; }
-/* engine e can play on part p: its state fits the part's region (PHYS and GRAIN on tracks 1..2 only) */
-static int eng_fits(uint32_t p, uint32_t e) { return p < NPART_BIG || ENGINES[eng_idx(e)]->mem <= ENG_MEM_SMALL; }
+static int eng_big(uint32_t e) { return ENGINES[eng_idx(e)]->mem > ENG_MEM_SMALL; }
+/* engine e can play on part p: PHYS and GRAIN on NPART_BIG parts at a time (those of the project's tracks) */
+static int eng_fits(uint32_t p, uint32_t e)
+{
+    uint32_t q, n = 0;
+    if (!eng_big(e))
+        return 1;
+    for (q = 0; q < trk_count(); q++)
+        n += q != p && (eng_big(trk[q].eng_req) || eng_big(trk[q].engine));
+    return n < NPART_BIG;
+}
+/* part p's engine needs a large region and p has a small one: it takes that of a part that does without, whose state
+ * moves into p's (audio ISR, before the block's parts). 0: none to take */
+static __attribute__((noinline)) int eng_region(uint32_t p)
+{
+    uint32_t q, a, b;
+    if (!eng_big(trk[p].engine) || ENG_REG(p) < NPART_BIG)
+        return 1;
+    for (q = 0; q < NPART && (ENG_REG(q) >= NPART_BIG || (q < trk_count() && eng_big(trk[q].engine))); q++)
+        ;
+    if (q == NPART)
+        return 0;
+    a = ENG_REG(p);
+    b = ENG_REG(q);
+    memcpy(eng_mem_at(a), eng_mem_at(b), ENG_MEM_SMALL);
+    eng_reg[p] = (uint8_t)(b ^ p);
+    eng_reg[q] = (uint8_t)(a ^ q);
+    eng_mem_owner[p] = 0;                               /* (what it holds is q's old state: zeroed, eng_mem_claim) */
+    return 1;
+}
 _Static_assert(sizeof(drum_lane_t) * DV_NLANE <= ENG_MEM_SMALL && sizeof(fm6_note_t) * FM6_POLY <= ENG_MEM_SMALL
 #if FELUCCA_SLICE
                && sizeof(slc_rbuf_t) <= ENG_MEM_SMALL

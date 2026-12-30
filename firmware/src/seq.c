@@ -185,14 +185,13 @@ static void sus_forget(uint32_t i);
 /* (Dah) the MASTER's keys: the HOLD of the tracks linked to it (ms_linked), as one: moved to the key pressed, cut and
  * brought back. ms_sh: the semitones each track is moved by, over its latched notes, its ARP's and its pattern's as they
  * play (nothing written; recorded, the notes without it); sus_cut: the tracks (ARP 2's HOLD ON) cut: silent, their
- * latched keys kept (sus_root) for the next key. ms_note: the MASTER's key last pressed, ms_src from the keys (1), MIDI
- * (2). The UI asks (ms_req: MSR_*, ms_rd a move) */
-static int8_t ms_sh[NTRK] __attribute__((section(".pool")));
+ * latched keys kept (sus_root) for the next key. ms_note: the home note last
+ * known, ms_src 2 once a MIDI key chose its octave (ms_moff). The UI asks (ms_req: MSR_*) */
+static int8_t ms_sh[NTRK] __attribute__((section(".pool"))), ms_moff __attribute__((section(".pool")));
 static uint8_t sus_cut __attribute__((section(".pool"))), ms_note __attribute__((section(".pool"))),
                ms_src __attribute__((section(".pool")));
 static volatile uint8_t ms_req __attribute__((section(".pool")));
-static volatile int8_t ms_rd __attribute__((section(".pool")));
-enum { MSR_CUT = 1, MSR_BACK = 2, MSR_CUT_ALL = 4, MSR_ZERO = 8 };
+enum { MSR_CUT = 1, MSR_BACK = 2, MSR_CUT_ALL = 4, MSR_ZERO = 8, MSR_REDO = 16 };
 #define MS_UNLINK 16u                                /* trkx rsv: the track not linked */
 static int ms_fixed(const track_t *t)                /* its notes are no pitches: DRUM, SLICE */
 {
@@ -200,9 +199,202 @@ static int ms_fixed(const track_t *t)                /* its notes are no pitches
     return drum_track(t) || (e->keys && e->keys(t, 0) >= 0);
 }
 static int ms_linked(uint32_t i) { return i < trk_count() && !(trkx[i].rsv & MS_UNLINK) && !ms_fixed(&trk[i]); }
-static int32_t ms_of(const track_t *t) { return t->p[P_AMODE] || ms_fixed(t) ? 0 : ms_sh[trk_index(t)]; }   /* (the ARP:
+/* how a linked track follows (trkx rsv): SHIFT, every note by as much; BASS, a chord's lowest note only; CHORD, the chord
+ * of the key's degree in the key (G_MKEY), its notes the nearest ones (ms_map). A chord: the notes latched together, a
+ * step's, the ARP's held. The notes kept (SUS_ROOT, the steps) are always the ones at shift 0 */
+enum { MSM_SHIFT, MSM_BASS, MSM_CHORD, MSM_N };
+#define MS_MODE_S 5u
+static uint32_t ms_mode(uint32_t k) { return (uint32_t)trkx[k].rsv >> MS_MODE_S & 3u; }
+/* q: the chord's type (CT_*, the LOOP's; 0 the key's own); mask: the key's notes, bit 0 C; key: its number, as G_MKEY's 1..36; h: the home note's class; lo: each track's last step's
+ * lowest note at shift 0; tab: the notes a track's latched ones sound as (z) and are at shift 0 (s) (BASS CHORD), next
+ * the ones sus_want just made; hush: a move is no recording */
+#define MS_TAB 16u
+typedef struct { uint8_t n, z[MS_TAB], s[MS_TAB]; } ms_tab_t;
+static struct { uint16_t mask; uint8_t key, h, q, hush, lo[NTRK]; ms_tab_t tab[NTRK], next; } ms_x XRAM_BSS;
+static uint32_t ms_mask(uint32_t key)               /* 1..36: MAJ, MIN, HARM on C .. B */
+{
+    static const uint8_t SC[3] = {1, 2, 7};
+    uint32_t m = SCALE_MASK[SC[(key - 1u) / 12u % 3u]], r = (key - 1u) % 12u;
+    return (m << r | m >> (12u - r)) & 0xFFFu;
+}
+static int ms_in(int32_t n) { return ms_x.mask >> (uint32_t)((n + 240) % 12) & 1; }
+static int32_t ms_floor(int32_t n) { while (!ms_in(n)) n--; return n; }
+/* the degrees of the key a move of sh semitones from the home note is; 99: onto a note out of it: a plain move. */
+static int32_t ms_deg(int32_t sh)
+{
+    int32_t a = 60 + ms_x.h, b = a + sh, d = 0, fa, fb, i;
+    if (!ms_x.mask)
+        return 99;
+    fa = ms_floor(a);
+    fb = ms_floor(b);
+    if (a - fa != b - fb)
+        return 99;
+    for (i = fa; i < fb; i++)
+        d += ms_in(i + 1);
+    for (i = fa; i > fb; i--)
+        d -= ms_in(i);
+    return d;
+}
+/* note x by d degrees (one out of the key: as far above its neighbour), or by sh semitones */
+static int32_t ms_dia(int32_t x, int32_t sh, int32_t d)
+{
+    int32_t f, o;
+    if (d == 99)
+        return x + sh;
+    f = ms_floor(x);
+    o = x - f;
+    while (d) {
+        f += d > 0 ? 1 : -1;
+        if (ms_in(f))
+            d += d > 0 ? -1 : 1;
+    }
+    return f + o;
+}
+/* the chords a progression names (ms_loop.c, prog.c): each a scale of seven on its root, and what it adds to a triad (1 its
+ * seventh, 2 ninth, 4 sixth). A track's note takes the same place in it as it has in the key over the home note */
+enum { CT_KEY, CT_MAJ, CT_MIN, CT_MAJ7, CT_MIN7, CT_DOM7, CT_MAJ9, CT_MIN9, CT_ADD9, CT_SUS4, CT_SUS2, CT_HDIM, CT_MADD9,
+       CT_DOM9, CT_SIX, CT_N };
+static const uint8_t CT_SC[CT_N][8] = {
+    {0, 2, 4, 5, 7, 9, 11, 0}, {0, 2, 4, 5, 7, 9, 11, 0}, {0, 2, 3, 5, 7, 8, 10, 0}, {0, 2, 4, 6, 7, 9, 11, 1},
+    {0, 2, 3, 5, 7, 9, 10, 1}, {0, 2, 4, 5, 7, 9, 10, 1}, {0, 2, 4, 6, 7, 9, 11, 3}, {0, 2, 3, 5, 7, 9, 10, 3},
+    {0, 2, 4, 5, 7, 9, 11, 2}, {0, 2, 5, 5, 7, 9, 10, 0}, {0, 2, 2, 5, 7, 9, 10, 0}, {0, 1, 3, 5, 6, 8, 10, 1},
+    {0, 2, 3, 5, 7, 8, 10, 2}, {0, 2, 4, 5, 7, 9, 10, 3}, {0, 2, 4, 5, 7, 9, 11, 4}};
+static int32_t ms_typed(int32_t x, int32_t sh, uint32_t q)   /* note x in the chord of type q */
+{
+    int32_t f = ms_floor(x), h = 60 + ms_x.h, h0 = ms_floor(h), i;
+    uint32_t k = 0;
+    h -= h0;
+    while (h0 > f)
+        h0 -= 12;
+    while (h0 + 12 <= f)
+        h0 += 12;
+    for (i = h0 + 1; i <= f; i++)
+        k += (uint32_t)ms_in(i);
+    return h0 + h + sh + CT_SC[q][k < 7u ? k : 6u];
+}
+/* a typed chord's colours: its seventh, ninth, sixth, on a note there twice, else on the fifth (never the lowest's) */
+static void ms_colour(int32_t *p, uint32_t m, uint32_t lo, int32_t root, uint32_t q)
+{
+    static const uint8_t AT[3] = {6, 1, 5};
+    uint32_t c, i, j, v;
+    for (c = 0; m > 2u && c < 3u; c++) {
+        int32_t w = root + CT_SC[q][AT[c]];
+        if (!(CT_SC[q][7] >> c & 1u))
+            continue;
+        for (i = 0; i < m && (p[i] - w) % 12; i++)
+            ;
+        if (i < m)
+            continue;                               /* (there already) */
+        for (v = m, i = 0; i < m; i++)
+            for (j = 0; i != lo && j < m; j++)
+                if (j != i && !((p[i] - p[j]) % 12))
+                    v = i;
+        for (i = 0; v == m && i < m; i++)
+            if (i != lo && !((p[i] - root - CT_SC[q][4]) % 12))
+                v = i;
+        if (v < m)
+            p[v] = w;
+    }
+}
+static int32_t ms_near(int32_t from, int32_t pc)    /* the way to the nearest note of class pc */
+{
+    int32_t d = (pc - from + 240) % 12;
+    return d > 6 ? d - 12 : d;
+}
+#define MS_ABS(v) ((v) < 0 ? -(v) : (v))
+/* the m notes x of a chord of track t, moved (on: ms_on), in place. CHORD: each takes one of the new chord's notes, so that all
+ * move the least together (the common ones stay); a low one (under C3) keeps its own: the root stays the bass */
+static __attribute__((noinline)) void ms_map(const track_t *t, uint8_t *x, uint32_t m, int on)
+{
+    uint32_t mode = ms_mode(trk_index(t)), i, j, lo = 0, again, q = mode == MSM_CHORD && ms_x.mask ? ms_x.q : 0u;
+    int32_t d, z[MS_TAB], p[MS_TAB], sh = ms_sh[trk_index(t)];
+    if (!on || !(sh || q) || !m)
+        return;
+    for (i = 1; i < m; i++)
+        lo = x[i] < x[lo] ? i : lo;
+    if (mode == MSM_BASS) {
+        int32_t y = x[lo] + sh, up = 128;
+        for (i = 0; i < m; i++)
+            if (x[i] > x[lo] && x[i] < up)
+                up = x[i];
+        while (y >= up)
+            y -= 12;
+        while (y < 0)
+            y += 12;
+        x[lo] = (uint8_t)y;
+        return;
+    }
+    d = mode == MSM_CHORD ? ms_deg(sh) : 99;
+    if (mode != MSM_CHORD || m < 2u || m > MS_TAB) {   /* (a note alone: a melody follows the key) */
+        for (i = 0; i < m; i++)
+            x[i] = (uint8_t)clamp(q ? ms_typed(x[i], sh, q) : ms_dia(x[i], sh, d), 0, 127);
+        return;
+    }
+    for (i = 0; i < m; i++)
+        p[i] = q ? ms_typed(x[i], sh, q) : ms_dia(x[i], sh, d);
+    if (q)
+        ms_colour(p, m, lo, 60 + ms_x.h + sh, q);
+#define MS_C(i, j) (MS_ABS(ms_near(x[i], p[j])) + (ms_near(x[i], p[j]) != 0))   /* (a note kept: worth a semitone more) */
+    do {
+        again = 0;
+        for (i = 0; i < m; i++)
+            for (j = i + 1u; j < m; j++)
+                if (!(x[lo] < 48u && (i == lo || j == lo)) && MS_C(i, j) + MS_C(j, i) < MS_C(i, i) + MS_C(j, j)) {
+                    int32_t q = p[i];
+                    p[i] = p[j];
+                    p[j] = q;
+                    again = 1;
+                }
+    } while (again);
+#undef MS_C
+    for (i = 0; i < m; i++) {
+        z[i] = x[i] + ms_near(x[i], p[i]);
+        for (j = 0; j < i; j++)
+            if (z[j] == z[i] && x[j] != x[i]) {     /* (two on one: an octave up) */
+                z[i] += 12;
+                j = (uint32_t)-1;
+            }
+    }
+    for (i = 0; i < m; i++)
+        x[i] = (uint8_t)clamp(z[i], 0, 127);
+}
+static uint32_t ms_list(const uint8_t *bits, uint8_t *x)   /* the first MS_TAB notes of a mask */
+{
+    uint32_t i, m = 0;
+    for (i = 0; i < 128u && m < MS_TAB; i++)
+        if (sus_bit(bits, i))
+            x[m++] = (uint8_t)i;
+    return m;
+}
+static int ms_on(const track_t *t) { return !t->p[P_AMODE] && !ms_fixed(t); }
+static int32_t ms_of(const track_t *t) { return !ms_on(t) ? 0 : ms_sh[trk_index(t)]; }   /* (the ARP:
                                                      * its own list moves, arp_list) */
-static uint32_t ms_raw(const track_t *t, uint32_t n) { return (uint32_t)clamp((int32_t)n - ms_of(t), 0, 127); }   /* as recorded */
+static int ms_moved(const track_t *t)                /* .. by a move, or into a typed chord */
+{
+    return ms_on(t) && (ms_sh[trk_index(t)] || (ms_x.q && ms_mode(trk_index(t)) == MSM_CHORD));
+}
+/* a note as recorded: at shift 0 (a latched one: the one it is; BASS: as played) */
+static __attribute__((noinline)) uint32_t ms_raw(const track_t *t, uint32_t n)
+{
+    uint32_t k = trk_index(t), mode = ms_mode(k), i;
+    int32_t sh = ms_of(t), d;
+    if (!ms_moved(t))
+        return n;
+    if (mode != MSM_SHIFT)
+        for (i = 0; i < ms_x.tab[k].n; i++)
+            if (ms_x.tab[k].z[i] == n)
+                return ms_x.tab[k].s[i];
+    if (mode == MSM_BASS)
+        return n;
+    if (mode == MSM_CHORD && ms_x.q && ms_x.mask)   /* (typed: the note that sounds as this one, else the nearest under) */
+        for (d = 0; d < 13; d++) {
+            int32_t x = (int32_t)n - sh + (d & 1 ? -(d + 1) / 2 : d / 2);
+            if (ms_typed(x, sh, ms_x.q) == (int32_t)n)
+                return (uint32_t)clamp(x, 0, 127);
+        }
+    d = mode == MSM_CHORD ? ms_deg(sh) : 99;
+    return (uint32_t)clamp(ms_dia((int32_t)n, -sh, d == 99 ? d : -d), 0, 127);
+}
 static int sus_is_cut(uint32_t i) { return (sus_cut >> i & 1) && trk[i].p[P_AHOLD]; }
 static uint8_t sus_end __attribute__((section(".pool")));    /* a track whose pattern changed: its latched notes hand
                                                      * over to the new pattern's first ones (pstore.c, drone_keep) */
@@ -403,13 +595,22 @@ static uint32_t arp_list(const track_t *t, uint32_t *list, uint32_t *cnt)
                 continue;
             x = (uint32_t)clamp((int32_t)x + dt[i], 0, 127);
         }
-        if (!ms_fixed(t))
-            x = (uint32_t)clamp((int32_t)x + ms_sh[trk_index(t)], 0, 127);   /* (the MASTER's move) */
         last = x;
         for (j = 0; j < n && list[j] != x; j++)
             ;
         if (j == n)
             list[n++] = x;
+    }
+    if (n && !ms_fixed(t) && (ms_sh[trk_index(t)] || ms_x.q)) {   /* (the MASTER's move) */
+        uint8_t y[16];
+        for (i = 0; i < n; i++)
+            y[i] = (uint8_t)list[i];
+        for (i = 0; list[i] != last; i++)
+            ;
+        ms_map(t, y, n, 1);
+        last = y[i];
+        for (i = 0; i < n; i++)
+            list[i] = y[i];
     }
     *cnt = n;
     if (!t->p[P_AORDER] && t->p[P_AMODE] != AM_ORD)   /* (ORD: as pressed, held[] keeps that order) */
@@ -1080,7 +1281,7 @@ static void input_on(track_t *t, uint32_t note, uint32_t vel)
     }
     if (cin_left)
         cin_keep(t, note, vel);
-    if (rec_on(t)) {                                /* (Dah: ARP on too: the keys, the ARP plays them back) */
+    if (rec_on(t) && !ms_x.hush) {                                /* (Dah: ARP on too: the keys, the ARP plays them back) */
         rec_live = 1;
         rec_note(t, ms_raw(t, note), vel);
         rec_live = 0;
@@ -1124,7 +1325,8 @@ static void input_off(track_t *t, uint32_t note)
             if (cin_note[i][k] == note)
                 cin_up[i] |= (uint8_t)(1u << k);
     }
-    rec_release(t, ms_raw(t, note));
+    if (!ms_x.hush)
+        rec_release(t, ms_raw(t, note));
     arp_remove(t, note);                            /* both: the note may have started in the */
     if (!seq_sounds(t, note))                       /* other mode (ARP switched while held) */
         trk_note_off(t, note);
@@ -1234,45 +1436,100 @@ static __attribute__((noinline)) void match_rechord(track_t *t)
     }
 }
 
-static void sus_forget(uint32_t i) { sus_act &= (uint8_t)~(1u << i); sus_cut &= (uint8_t)~(1u << i); }   /* (its notes ended otherwise: panic, all notes
+static void sus_forget(uint32_t i) { ms_x.tab[i].n = 0; sus_act &= (uint8_t)~(1u << i); sus_cut &= (uint8_t)~(1u << i); }   /* (its notes ended otherwise: panic, all notes
                                                      * off) */
 /* track t's latched notes become want[]: those gone let go, the new ones start */
 static void sus_set(track_t *t, const uint8_t *want, uint32_t vel, int mout)   /* mout 0: MIDI IN's, its note-ons not echoed */
 {
     uint32_t i = trk_index(t), x, mc = trk_midi_ch(i);
     uint8_t was[16];
+    uint32_t ph = t->lfo_ph, live = 0;
+    int32_t fade = t->lfo_fade;
     memcpy(was, SUS_BITS(i), sizeof was);
     memcpy(SUS_BITS(i), want, sizeof was);
+    for (x = 0; x < 16u; x++)
+        live |= was[x];
     for (x = 0; x < 128u; x++)
         if (sus_bit(was, x) && !sus_bit(want, x) && !midi_local_held(t, x)) {
             input_off(t, x);
             midi_out_event(0x08u | (0x80u | mc) << 8 | x << 16);
         }
+    ms_x.tab[i] = ms_x.next;                        /* (sus_want's, or none) */
+    ms_x.next.n = 0;
     for (x = 0; x < 128u; x++)
         if (sus_bit(want, x) && !sus_bit(was, x)) {
             input_on(t, x, vel);
             if (mout)
                 midi_out_event(0x09u | (0x90u | mc) << 8 | x << 16 | vel << 24);
         }
+    if (live) {                                     /* (a chord into another: the LFO goes on, all its notes new or not) */
+        t->lfo_ph = ph;
+        t->lfo_fade = fade;
+    }
 }
 /* the notes track t's latched keys sound (their chords, key n's last: the CHORD page shows it) into want: any key? */
 static uint32_t sus_want(track_t *t, uint32_t n, uint8_t *want)
 {
     uint32_t i = trk_index(t), x, a, m, any = 0;
     uint8_t out[MATCH_MAX];
+    int32_t sh = ms_of(t);
+    uint32_t mode = ms_mode(i);
     memset(want, 0, 16);
+    ms_x.next.n = 0;
     for (a = 1; a <= 128u; a++) {
         x = (n + a) & 127u;
         if (!sus_bit(SUS_ROOT(i), x))
             continue;
         any = 1;
+        if (mode == MSM_SHIFT) {                    /* (the MASTER's move: the keys', their chords after it) */
+            if ((uint32_t)((int32_t)x + sh) > 127u)
+                continue;
+            x = (uint32_t)((int32_t)x + sh);
+        }
         out[0] = (uint8_t)x;
         chord_last[i].n = 0;                        /* (VOIC's voice leading: none, each chord always the same notes) */
         m = t->p[P_CHRD] == CH_MATCH ? 1u : chord_build(t, x, out);   /* (MATCH: the keys' own notes) */
         while (m--)
             want[out[m] >> 3 & 15u] |= (uint8_t)(1u << (out[m] & 7u));
     }
+    if (ms_moved(t) && mode != MSM_SHIFT) {         /* .. or their chords' */
+        ms_tab_t *q = &ms_x.next;
+        m = ms_list(want, q->s);
+        memcpy(q->z, q->s, sizeof q->z);
+        ms_map(t, q->z, m, 1);
+        q->n = (uint8_t)m;
+        memset(want, 0, 16);
+        while (m--)
+            want[q->z[m] >> 3] |= (uint8_t)(1u << (q->z[m] & 7u));
+    }
     return any;
+}
+/* track t's latched keys as they are now, moved: their notes at shift 0 (s), now (z); how many */
+static __attribute__((noinline)) uint32_t ms_keys(const track_t *t, uint8_t *s, uint8_t *z)
+{
+    uint32_t m = ms_list(SUS_ROOT(trk_index(t)), s);
+    memcpy(z, s, MS_TAB);
+    ms_map(t, z, m, ms_on(t));
+    return m;
+}
+/* a key of note n pressed on a track moved: its note at shift 0 */
+static __attribute__((noinline)) uint32_t ms_unmap(const track_t *t, uint32_t n)
+{
+    uint8_t s[MS_TAB], z[MS_TAB];
+    uint32_t m = ms_keys(t, s, z), i, j, lo = 128u;
+    for (i = 0; i < m; i++) {
+        if (z[i] == n) {                            /* (CHORD: the one that became this note, whichever voice took it) */
+            int32_t sh = ms_of(t), d = ms_mode(trk_index(t)) == MSM_CHORD ? ms_deg(sh) : 99;
+            for (j = 0; ms_mode(trk_index(t)) == MSM_CHORD && j < m; j++)
+                if (!(((ms_x.q && ms_x.mask ? ms_typed(s[j], sh, ms_x.q) : ms_dia(s[j], sh, d)) - (int32_t)n + 240) % 12))
+                    return s[j];
+            return s[i];
+        }
+        lo = z[i] < lo ? z[i] : lo;
+    }
+    if (ms_mode(trk_index(t)) == MSM_BASS)          /* (under the others: the new bass) */
+        return !m || n < lo ? (uint32_t)clamp((int32_t)n - ms_of(t), 0, 127) : n;
+    return ms_raw(t, n);
 }
 /* a key of note n pressed: latched or let go, with its chord (a note two latched chords share stays while one is) */
 static __attribute__((noinline)) void sus_key(track_t *t, uint32_t n, uint32_t vel, int mout)
@@ -1287,6 +1544,8 @@ static __attribute__((noinline)) void sus_key(track_t *t, uint32_t n, uint32_t v
         sus_act |= (uint8_t)(1u << i);
         sus_cut &= (uint8_t)~(1u << i);
     }
+    if (ms_moved(t))
+        n = ms_unmap(t, n);
     SUS_ROOT(i)[n >> 3] ^= (uint8_t)(1u << (n & 7u));
     any = sus_want(t, n, want);
     sus_set(t, want, vel, mout);
@@ -1296,6 +1555,7 @@ static __attribute__((noinline)) void sus_key(track_t *t, uint32_t n, uint32_t v
 static __attribute__((noinline)) void sus_off(track_t *t)
 {
     static const uint8_t none[16];
+    ms_x.next.n = 0;
     sus_set(t, none, 0, 0);
     sus_forget(trk_index(t));
 }
@@ -1341,6 +1601,7 @@ static void key_on(uint32_t k, track_t *t)
 
 /* a drone's step in its middle, played again as it is now (the MASTER moved it, or brought it back): the last chord
  * before the play position whose TIEs reach it; what goes on goes on, the rest lets go and starts */
+static uint32_t mlp_skips(uint32_t k);
 static __attribute__((noinline)) void drone_again(track_t *t)
 {
     uint32_t j = t->seq_idx, len = t->p[P_SLEN] ? (uint32_t)t->p[P_SLEN] : 1u, k, i, m = 0;
@@ -1362,12 +1623,14 @@ static __attribute__((noinline)) void drone_again(track_t *t)
             seq_step(t, seq_at(t, t->seq_idx), t->seq_idx, div_samples((uint32_t)t->p[P_SDIV]), SEQ_ROLLED);
     }
 }
-/* track k's hold moved d semitones, cut (cut 1) or brought back (0; 2: as it is) */
+/* track k's hold moved d semitones, cut (cut 1) or brought back (0; 2: as it is; + 4: made again whatever: another mode, key, chord) */
 static __attribute__((noinline)) void ms_apply(uint32_t k, int32_t d, uint32_t cut, int out)
 {
     track_t *t = &trk[k];
     uint32_t x, b = 1u << k, was = (uint32_t)sus_is_cut(k);
-    uint8_t want[16], r[16] = {0};
+    uint8_t want[16];
+    uint32_t force = cut & 4u;
+    cut &= 3u;
     if (cut == 1u && t->p[P_AHOLD])
         sus_cut |= (uint8_t)b;
     else if (!cut)
@@ -1375,23 +1638,21 @@ static __attribute__((noinline)) void ms_apply(uint32_t k, int32_t d, uint32_t c
     x = (uint32_t)clamp(ms_sh[k] + d, -48, 48);
     d = (int32_t)x - ms_sh[k];
     ms_sh[k] = (int8_t)(int32_t)x;
-    if (!d && was == (uint32_t)sus_is_cut(k))
+    if (!d && was == (uint32_t)sus_is_cut(k) && !force)
         return;
     if (sus_any(k)) {
-        for (x = 0; x < 128u; x++)
-            if (sus_bit(SUS_ROOT(k), x) && (uint32_t)((int32_t)x + d) < 128u)
-                r[((int32_t)x + d) >> 3] |= (uint8_t)(1u << (((int32_t)x + d) & 7));
-        memcpy(SUS_ROOT(k), r, sizeof r);
         if (sus_is_cut(k))
             memset(want, 0, sizeof want);
         else
             (void)sus_want(t, 0, want);
+        ms_x.hush = ms_mode(k) != MSM_SHIFT && was == (uint32_t)sus_is_cut(k);   /* (recorded: the same notes on) */
         sus_set(t, want, 100, out);
+        ms_x.hush = 0;
     }
     if (sus_is_cut(k)) {
         if (t->seq_n && !drum_track(t))
             seq_release(t);
-    } else
+    } else if (!mlp_skips(k))                       /* (its next step in this block: that) */
         drone_again(t);
 }
 /* the MASTER's root: the note most of the linked tracks' held notes are (whatever their octave; as many: the lowest's),
@@ -1413,8 +1674,12 @@ static uint32_t ms_root(uint32_t *held)
             uint32_t y;
             for (y = 0; sus_any(k) && y < 128u; y++)
                 if (sus_bit(SUS_ROOT(k), y))
-                    MS_ADD(y);
-            for (i = 0; song.playing && i < t->seq_n && i < 4u; i++)
+                    MS_ADD((uint32_t)clamp((int32_t)y + ms_sh[k], 0, 127));
+            if (song.playing && t->seq_n && ms_mode(k) != MSM_SHIFT) {   /* (its notes are not the key's: its bass) */
+                MS_ADD((uint32_t)clamp(ms_x.lo[k] + ms_sh[k], 0, 127));
+                all += t->seq_n - 1u;
+            } else
+              for (i = 0; song.playing && i < t->seq_n && i < 4u; i++)
                 if (!sus_held(k, t->seq_notes[i]))
                     MS_ADD(t->seq_notes[i]);
         }
@@ -1427,68 +1692,84 @@ static uint32_t ms_root(uint32_t *held)
         *held = all;
     return best;
 }
-/* the MASTER's key lit: the one last pressed while it is the root, else the root (nothing held: the last one, or the
- * first linked track's ROOT) from C to B in the middle of the keys */
-static uint32_t ms_lit(void)
+/* the linked tracks' shift (the first one's) */
+static int32_t ms_now(void)
+{
+    uint32_t k;
+    for (k = 0; k < NTRK; k++)
+        if (ms_linked(k))
+            return ms_sh[k];
+    return 0;
+}
+/* the MASTER's keys are a fixed map: a key is always the same shift, whatever was pressed before and wherever OCT- OCT+
+ * are. The home note, shift 0: the root as if nothing were moved, C4 .. B4 (nothing held: the last one, ms_note, or the
+ * first linked track's ROOT) */
+static uint32_t ms_home(void)
 {
     uint32_t r = ms_root(0), k;
-    if (ms_note && (r > 11u || ms_note % 12u == r))
-        return ms_note;
-    for (k = 0; r > 11u && k < NTRK; k++)
+    if (r < 12u)
+        ms_note = (uint8_t)(60u + (r + 96u - (uint32_t)ms_now()) % 12u);
+    for (k = 0; !ms_note && k < NTRK; k++)
         if (ms_linked(k))
-            r = (uint32_t)(trk[k].p[P_ROOT] + ms_sh[k] + 48) % 12u;
-    return (uint32_t)clamp(60 + (int32_t)(r % 12u) + 12 * song.octave, 0, 127);
+            return 60u + (uint32_t)trk[k].p[P_ROOT] % 12u;
+    return ms_note ? ms_note : 60u;
 }
-static uint32_t ms_shown(uint32_t n)                /* note n where the keys are now: its octave moved onto them */
-{
-    int32_t x = (int32_t)n, lo = 53 + 12 * song.octave;
-    while (x < lo)
-        x += 12;
-    while (x > lo + 26)
-        x -= 12;
-    return (uint32_t)x;
-}
-/* a key of the MASTER's: the linked tracks move from the note lit to it; the note lit itself: cut, or back */
+/* the key lit: where they are now */
+static uint32_t ms_lit(void) { return (uint32_t)clamp((int32_t)ms_home() + ms_now(), 0, 127); }
+/* a key of the MASTER's: the linked tracks to its shift; the note lit itself: cut, or back. MIDI: its octave is chosen by
+ * the first key played on the MASTER (the nearest to home), then as fixed */
+static void mlp_note(void);
 static __attribute__((noinline)) void ms_key(uint32_t n, uint32_t src)
 {
-    uint32_t lit = ms_lit(), k, any = 0;
-    int32_t d = (int32_t)n - (int32_t)(src == 1u ? ms_shown(lit) : lit);
-    if (src == 2u ? !ms_note || lit != ms_note || src != ms_src : !(d % 12)) {   /* (MIDI, its octave not chosen yet:
-                                                     * the nearest; the lit note in another octave: the note lit) */
-        d = ((d % 12) + 12) % 12;
-        d = d > 6 ? d - 12 : d;
+    uint32_t k, any = 0;
+    int32_t home = (int32_t)ms_home(), d, was = ms_now();
+    uint32_t force;
+    if (src == 2u) {
+        if (ms_src != 2u) {
+            d = ((((int32_t)n - home) % 12) + 12) % 12;
+            ms_moff = (int8_t)(home + (d > 6 ? d - 12 : d) - (int32_t)n);
+            ms_src = 2;
+        }
+        n = (uint32_t)((int32_t)n + ms_moff);
     }
+    d = clamp((int32_t)n - home, -48, 48);          /* (every linked track there) */
+    ms_x.h = (uint8_t)(home % 12);
+    k = ms_x.q ? 4u : 0u;                           /* (a key: the key's own chord there) */
+    ms_x.q = 0;
+    force = k;
     for (k = 0; k < NTRK; k++)
         any |= ms_linked(k) && sus_is_cut(k);
     for (k = 0; k < NTRK; k++)
         if (ms_linked(k))
-            ms_apply(k, d, d || any ? 0u : 1u, src == 1u);
-    ms_note = (uint8_t)n;
-    ms_src = (uint8_t)src;
+            ms_apply(k, d - ms_sh[k], (d != was || any || force ? 0u : 1u) | force, src == 1u);
+    mlp_note();
 }
 static __attribute__((noinline)) void ms_serve(void)   /* what the UI asked (the knobs, OCT- OCT+ held) */
 {
     uint32_t r = ms_req, k;
-    int32_t d = ms_rd;
     ms_req = 0;
-    ms_rd = 0;
-    if (d && ms_note)
-        ms_note = (uint8_t)clamp(ms_note + d, 1, 127);
     if (r & MSR_ZERO)
-        ms_note = 0;
+        ms_src = ms_x.q = 0;
     for (k = 0; k < NTRK; k++) {
         if (r & MSR_ZERO)
-            ms_apply(k, -ms_sh[k], 2u, 1);
+            ms_apply(k, -ms_sh[k], 6u, 1);
         if (ms_linked(k) || (r & MSR_CUT_ALL))
-            ms_apply(k, ms_linked(k) ? d : 0, r & (MSR_CUT | MSR_CUT_ALL) ? 1u : r & MSR_BACK ? 0u : 2u, 1);
+            ms_apply(k, 0, r & (MSR_CUT | MSR_CUT_ALL) ? 1u : r & MSR_BACK ? 0u : r & MSR_REDO ? 6u : 2u, 1);
     }
+    if (r & ~MSR_REDO)
+        mlp_note();
 }
+#include "ms_loop.c"
+static uint32_t mlp_skips(uint32_t k) { return (uint32_t)mlp.skip >> k & 1u; }
 static void ms_reset(void)                          /* another project: nothing moved, nothing cut */
 {
     memset(ms_sh, 0, sizeof ms_sh);
     sus_cut = ms_note = ms_src = 0;
     ms_req = 0;
-    ms_rd = 0;
+    ms_x.mask = 0;
+    ms_x.q = 0;
+    memset(ms_x.tab, 0, sizeof ms_x.tab);
+    mlp_reset();
 }
 
 /* key k is up: the notes it started end, but those another key still holds */
@@ -1748,6 +2029,8 @@ static __attribute__((noinline)) void seq_gate_end(track_t *t)
 static void seq_stop(void)
 {
     uint32_t i;
+    if (mlp.st == MLP_REC)
+        mlp_close(0);
     song.playing = 0;
     live_reset();
     cin_left = 0;                                  /* (a count-in: cancelled, nothing recorded) */
@@ -1766,7 +2049,7 @@ static void seq_stop(void)
         if (sus_any(i) || trk[i].p[P_AHOLD]) {      /* (Dah) the holds with it: what is recorded, PLAY brings back */
             if (sus_any(i))
                 sus_off(&trk[i]);
-            if (!trk[i].arp_phys) {
+            if (!trk[i].arp_phys && !song.g[G_CLOCK]) {   /* (an external clock: its Continue plays on, as before) */
                 trk[i].nheld = 0;
                 if (trk[i].arp_note)
                     arp_silence(&trk[i]);
@@ -1832,7 +2115,7 @@ static __attribute__((noinline)) int seq_same_next(const track_t *t, uint32_t id
 {
     const step_t *nx = seq_next_step(t, idx, len);
     uint32_t i, j;
-    if (!nx || st_kind(nx) != ST_NOTE || nx->hit || nx->n != t->seq_n || step_ratchet(nx) > 1u || step_chance(nx) < 100u)
+    if (!nx || ms_moved(t) || st_kind(nx) != ST_NOTE || nx->hit || nx->n != t->seq_n || step_ratchet(nx) > 1u || step_chance(nx) < 100u)
         return 0;
     for (i = 0; i < nx->n; i++) {
         for (j = 0; j < t->seq_n && t->seq_notes[j] != nx->note[i]; j++)
@@ -1848,27 +2131,17 @@ static __attribute__((noinline)) int seq_same_next(const track_t *t, uint32_t id
  * the loop comes back to the step it was pressed on, not struck again there */
 static __attribute__((noinline)) uint32_t seq_goes_on(const track_t *t, const step_t *nx, uint32_t qseq, int32_t qtrn, uint32_t on)
 {
-    uint32_t c = st_cont(nx), i, j, m = 0, x;
-    if (on && st_kind(nx) == ST_NOTE && !nx->hit && step_ratchet(nx) < 2u)
-        for (i = 0; i < nx->n && i < 4u; i++) {
-            x = nx->note[i];
-            if (qseq)
-                x = (uint32_t)clamp(scale_snap(t, (int32_t)x + qtrn), 0, 127);
-            x = (uint32_t)clamp((int32_t)x + ms_of(t), 0, 127);
-            for (j = 0; j < t->seq_n && j < 4u; j++)
-                m |= t->seq_notes[j] == x ? on & 1u << j : 0u;
-        }
-    for (i = 0; i < nx->n && i < 4u; i++) {
-        if (!((c >> i) & 1u))
-            continue;
-        x = nx->note[i];
-        if (qseq)
-            x = (uint32_t)clamp(scale_snap(t, (int32_t)x + qtrn), 0, 127);
-        x = (uint32_t)clamp((int32_t)x + ms_of(t), 0, 127);
+    uint32_t c = st_cont(nx), i, j, m = 0, n = nx->n < 4u ? nx->n : 4u;
+    uint8_t y[4];
+    if (!(on && st_kind(nx) == ST_NOTE && !nx->hit && step_ratchet(nx) < 2u))
+        on = 0;
+    for (i = 0; i < n; i++)
+        y[i] = (uint8_t)(qseq ? (uint32_t)clamp(scale_snap(t, (int32_t)nx->note[i] + qtrn), 0, 127) : nx->note[i]);
+    ms_map(t, y, n, ms_on(t));
+    for (i = 0; i < n; i++)
         for (j = 0; j < t->seq_n && j < 4u; j++)
-            if (t->seq_notes[j] == x)
-                m |= 1u << j;
-    }
+            if (t->seq_notes[j] == y[i])
+                m |= ((c >> i) & 1u ? 1u << j : 0u) | (on & 1u << j);
     return m;
 }
 static uint32_t seq_fine(const track_t *t, uint32_t idx, uint32_t period, uint32_t gate);
@@ -1915,14 +2188,14 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
     uint32_t hits = step_ratchet(s);
     uint8_t nn[4 + NLANE], vv[4 + NLANE];           /* the notes it plays: its notes, then its hits */
     uint32_t sus = (uint32_t)sus_on(t), was = t->seq_keep & 15u;   /* (a HOLD track; what went on into this step) */
-    uint32_t m = 0, sk = 0, sl, over, cm = skip & (SEQ_REP | SEQ_AGAIN) ? 0u : st_cont(s), kin = 0, nz = 0, late = 0, fo;
+    uint32_t m = 0, sk = 0, sl, over, cm = skip & (SEQ_REP | SEQ_AGAIN) ? 0u : st_cont(s), kin = 0, nz = 0, late = 0, fo, ck = 0;
     const step_t *nx;
     /* QNT SEQ: the step's notes (not the lane hits) snap to the scale as they play; never on a drum kit, the slices
      * or another engine that maps the keys itself. SEQ+T (#218): moved by TRN first, as the keys are. seq_notes keeps
      * the notes that sound: their note-offs match */
     const engine_t *e = ENGINES[eng_idx(t->eng_req)];
     uint32_t qseq = t->p[P_QUANT] >= QN_SEQ && !(e->keys && e->keys(t, 0) >= 0);
-    int32_t qtrn = qseq && t->p[P_QUANT] == QN_SEQT ? t->p[P_TRANS] : 0, ms = ms_of(t);   /* (ms: the MASTER's move) */
+    int32_t qtrn = qseq && t->p[P_QUANT] == QN_SEQT ? t->p[P_TRANS] : 0;
     if (!(skip & SEQ_REP)) {
         t->rat_left = 0;
         if ((skip & SEQ_MISS) || (!(skip & SEQ_ROLLED) && seq_miss(t, s, idx))) {
@@ -1974,27 +2247,34 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
         uint32_t x = s->note[i];
         if (qseq) {                                 /* QNT SEQ: onto the scale now; two notes snapping */
             x = (uint32_t)clamp(scale_snap(t, (int32_t)x + qtrn), 0, 127);   /* together play once */
-            for (j = 0; j < m && nn[j] != (uint32_t)((int32_t)x + ms); j++)
+            for (j = 0; j < m && nn[j] != x; j++)
                 ;
             if (j < m)
                 continue;
         }
-        nn[m] = (uint8_t)clamp((int32_t)x + ms, 0, 127);
-        x = nn[m];
+        nn[m] = (uint8_t)x;
         vv[m] = (uint8_t)vel;
         sk |= ((skip >> i) & 1u) << m;
-        if (((cm >> i) & 1u) || sus) {              /* (overlaps) a note going on: sounding, it is not struck again;
-                                                     * not sounding (cut before, the keys' own), it stays silent (Dah: on
-                                                     * a HOLD track it starts: PLAY, in the middle of a hold) */
-            for (j = 0; j < t->seq_n && t->seq_notes[j] != x; j++)
-                ;
-            if (j < t->seq_n && (((cm >> i) & 1u) || (was >> j & 1u)))
-                kin |= 1u << m;
-            else if (!sus)
-                nz |= 1u << m;
-        }
+        ck |= ((cm >> i) & 1u) << m;
         m++;
     }
+    if (m && ms_mode(trk_index(t)) != MSM_SHIFT) {
+        for (i = 1, j = nn[0]; i < m; i++)
+            j = nn[i] < j ? nn[i] : j;
+        ms_x.lo[trk_index(t)] = (uint8_t)j;
+    }
+    ms_map(t, nn, m, ms_on(t));
+    for (i = 0; (ck || sus) && i < m; i++)
+        if (((ck >> i) & 1u) || sus) {              /* (overlaps) a note going on: sounding, it is not struck again;
+                                                     * not sounding (cut before, the keys' own), it stays silent (Dah: on
+                                                     * a HOLD track it starts: PLAY, in the middle of a hold) */
+            for (j = 0; j < t->seq_n && t->seq_notes[j] != nn[i]; j++)
+                ;
+            if (j < t->seq_n && (((ck >> i) & 1u) || (was >> j & 1u)))
+                kin |= 1u << i;
+            else if (!sus)
+                nz |= 1u << i;
+        }
     sk |= nz;
     for (i = 0; i < NLANE; i++)
         if ((s->hit >> i) & 1u) {
@@ -2296,6 +2576,19 @@ static __attribute__((noinline)) void seq_nd_start(track_t *t, uint32_t period, 
     }
 }
 
+static uint32_t ms_played(const track_t *t, uint32_t n)   /* a recorded note as a latched one plays it now (128: none) */
+{
+    const ms_tab_t *q = &ms_x.tab[trk_index(t)];
+    uint32_t i;
+    if (!ms_moved(t))
+        return n;
+    if (ms_mode(trk_index(t)) == MSM_SHIFT)
+        return (uint32_t)clamp((int32_t)n + ms_of(t), 0, 127);
+    for (i = 0; i < q->n; i++)
+        if (q->s[i] == n)
+            return q->z[i];
+    return n;
+}
 /* step seq_idx starts (seq_tick; top: PLAY's or a SONG section's first): a loop's first counts it (seq_cond_miss), a
  * recorded note held ties into it (not inlined: once a step, off the audio ISR's loop) */
 static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32_t len)
@@ -2312,7 +2605,7 @@ static __attribute__((noinline)) void seq_enter(track_t *t, uint32_t top, uint32
                                                      * struck again takes anew */
             uint32_t k, n;
             for (k = 0; k < t->rh_n; k++)
-                if (!sus_held(i, (uint32_t)clamp((int32_t)t->rh_note[k] + ms_of(t), 0, 127)) &&   /* (a hold: on round) */
+                if (!sus_held(i, ms_played(t, t->rh_note[k])) &&   /* (a hold: on round) */
                     (rp[i].st[k] || ((rp[i].go >> k) & 1u))) {   /* (one struck just before step 1: this pass's) */
                     n = t->rh_note[k];
                     arp_remove(t, n);
@@ -2640,7 +2933,7 @@ static void events_block(uint32_t n)
         t->armp = t->p[P_AMODE];
         t->aholdp = t->p[P_AHOLD];
     }
-    if (ms_req | ms_rd)
+    if (ms_req)
         ms_serve();
     keyboard_block();
     while (mi_r != mi_w) {                            /* USB-MIDI (and TRS) in */
@@ -2674,6 +2967,8 @@ static void events_block(uint32_t n)
         seq_audition();                               /* (STEP PREVIEW: a step sounds, stopped) */
     if (pv_req | pv_on)
         seq_preview();                                /* (Dah: a sound picked, heard) */
+    if (song.playing && (mlp.st | mlp.p[0].bars | mlp.p[1].bars))
+        mlp_tick(seq_n);                              /* (Dah) the MASTER's LOOP */
     chain_tick(seq_n);
     for (i = 0; i < NTRK; i++)
         seq_tick(&trk[i], seq_n);

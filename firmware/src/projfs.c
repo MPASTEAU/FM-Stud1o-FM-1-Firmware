@@ -15,7 +15,7 @@
 #define PFS_IDS 32u
 #define PFS_PAY 64u                                /* the payload's offset in the first sector */
 #define PFS_MAGIC 0x4A525048u                      /* "HPRJ" */
-#define PFS_VER 9u                                 /* (9: patterns longer than a page: their pages' records in the
+#define PFS_VER 10u                                /* (10: the MASTER LOOP, the heap record 0 of track 1, ms_loop.c; 9: patterns longer than a page: their pages' records in the
                                                     * heap, PS_PG; written only by a project holding one, else 8; 8: eq_mc with its flags; 7: the MASTER's EQ bands (eq_mc) after its chain; 6: the MASTER's DIST IN; 5: the MASTER's COMP IN OUT too; 4: the MASTER's chain after the SONG; 3: the extras' size after P_COUNT; 2: P_COUNT after it; 1: 114
                                                     * parameters; before 3 the extras were TRKX_V2 bytes) */
 #define PFS_CUR DAH_CUR                           /* the project open, its id (0 none): kept with the settings (favorites.c) */
@@ -161,12 +161,14 @@ static void pw_flush(void)
 /* the music as it is: version, globals, the selected track, the SONG; then each of the project's tracks: its sound
  * (parameters as stored, engine, preset), its FM6 patch, its extras, its MIDI IN channel, the number of the pattern it
  * plays and that pattern (pstore.c ps_encode); then the heap's patterns of those tracks */
-static uint32_t pfs_ver_w(void)                         /* the version a save writes: 9 with pages, else 8 (as before) */
+static uint32_t pfs_ver_w(void)                         /* the version a save writes: 10 with the MASTER's LOOP, 9 with pages, else 8 (as before) */
 {
     uint32_t at = 0;
+    if (ps_find(0, 0) >= 0)
+        return PFS_VER;
     while (at + 4u <= ps_used) {
         if (ps_heap[at + 1u] >> 6)
-            return PFS_VER;
+            return 9u;
         at += 4u + ps_rlen(at);
     }
     return 8u;
@@ -375,7 +377,7 @@ static int pfs_read_in(uint32_t id)
         uint8_t r[4];
         if (!pr_get(r, 4)) return 2;
         n = (uint32_t)r[2] | (uint32_t)r[3] << 8;
-        if (r[0] >= nt || !(r[1] & 63u) || (r[1] & 63u) > PS_NUM || n > PS_PAT_MAX || !pr_get(ps_buf, n) || ps_put(r[0], r[1], ps_buf, n))
+        if (r[0] >= nt || (!(r[1] & 63u) && (r[0] | r[1])) || (r[1] & 63u) > PS_NUM || n > PS_PAT_MAX || !pr_get(ps_buf, n) || ps_put(r[0], r[1], ps_buf, n))
             return 2;
     }
     if (pw.err) return 2;

@@ -584,13 +584,55 @@ static uint32_t ms_cut(void)                            /* a linked track is cut
         c |= (uint32_t)(ms_linked(k) && sus_is_cut(k));
     return c;
 }
-static int32_t ms_shift(void)                           /* the linked tracks' shift (the first one's) */
+static int32_t ms_shift(void) { return ms_now(); }      /* the linked tracks' shift (the first one's) */
+/* the key the chords move in, G_MKEY's or (AUTO) guessed from the linked tracks: a track's SCALE and ROOT, else the seven
+ * notes that hold the most of what their patterns and holds play, the home note their tonic. Main loop, the MASTER picked;
+ * a guess stays while they are moved */
+static __attribute__((noinline)) void ms_guess(void)
 {
-    uint32_t k;
-    for (k = 0; k < NTRK; k++)
-        if (ms_linked(k))
-            return ms_sh[k];
-    return 0;
+    uint32_t key = (uint32_t)clamp(song.g[G_MKEY], 0, 36), k, i, j, pcs = 0, best = 0, h = ms_note ? ms_note % 12u : 12u;
+    if (!key && (ms_now() || ms_x.q) && ms_x.mask)
+        return;
+    for (k = 0; !key && k < NTRK; k++) {
+        const track_t *t = &trk[k];
+        uint32_t m = scale_mask(t), r = (uint32_t)t->p[P_ROOT] % 12u;
+        if (!ms_linked(k))
+            continue;
+        m = (m << r | m >> (12u - r)) & 0xFFFu;
+        for (i = 0; m != 0xFFFu && !key && i < 36u; i++)   /* (from its own root's names) */
+            if (ms_mask((i / 12u) * 12u + (i + r) % 12u + 1u) == m)
+                key = (i / 12u) * 12u + (i + r) % 12u + 1u;
+        for (i = 0; i < (uint32_t)t->p[P_SLEN] && i < NSTEP; i++) {
+            const step_t *s = seq_at(t, i);
+            for (j = 0; st_kind(s) == ST_NOTE && j < s->n && j < 4u; j++)
+                pcs |= 1u << s->note[j] % 12u;
+        }
+        for (i = 0; sus_any(k) && i < 128u; i++)
+            if (sus_bit(SUS_BITS(k), i))
+                pcs |= 1u << i % 12u;
+        for (i = 0; t->p[P_AMODE] && i < t->nheld && i < 16u; i++)
+            pcs |= 1u << t->held[i] % 12u;
+    }
+    for (i = 0; !key && i < 24u; i++) {
+        uint32_t m = ms_mask(i + 1u) & pcs, sc = i % 12u == h ? i < 12u ? 3u : 2u : i < 12u ? 1u : 0u;
+        for (; m; m &= m - 1u)
+            sc += 4u;
+        if (sc > best) {
+            best = sc;
+            j = i;
+        }
+        if (i == 23u)
+            key = j + 1u;
+    }
+    if (key != ms_x.key || !ms_x.mask) {
+        ms_x.key = (uint8_t)key;
+        ms_x.mask = (uint16_t)ms_mask(key);
+        if (ms_now()) {
+            fm1_irq_off();
+            ms_req |= MSR_REDO;
+            fm1_irq_on();
+        }
+    }
 }
 static track_t *fx_tsel(void) { return mx_master ? &mtrk : TSEL; }   /* (Dah) FX's pages: the track's chain, the MASTER's */
 static uint8_t sg_pend, sg_prow;                         /* (Dah) SONG: 1 a section to add before sg_prow, 2 sg_prow to
@@ -1471,7 +1513,7 @@ static void set_engine_of(track_t *t, uint32_t ei)
 {
     const engine_t *e;
     uint32_t i;
-    if (!eng_fits((uint32_t)(t - trk), ei % NENGINES))   /* (PHYS GRAIN on tracks 1..4) */
+    if (!eng_fits((uint32_t)(t - trk), ei % NENGINES))   /* (PHYS GRAIN: two tracks at a time) */
         ei = 0;
 #if !FELUCCA_FM4
     if (ei % NENGINES == ENGI_DIGITAL)               /* DIGITAL (retired): FM6 */
@@ -1753,6 +1795,7 @@ static int8_t oct_trk[NTRK];                            /* (Dah) each track's oc
 static void track_select(uint32_t i)
 {
     if (i < trk_count() && mx_master) {
+        song.octave = oct_trk[song.sel % NTRK];         /* (the MASTER's own goes) */
         mx_master = 0;                          /* (Dah: a track picked: the MASTER no more) */
         ui.force = 1;
     }
@@ -1846,6 +1889,7 @@ static void trk_count_changed(void)
 #include "pstore.c"                               /* each track's patterns */
 
 #include "ui_slice.c"                             /* EDIT > SLICES: SLICE's slices by hand (an action page too) */
+#include "prog.c"                                 /* (Dah) the MASTER's PROGRESSIONS */
 #include "ui_events.c"                            /* SEQ > AUTOMATION: the four HOME knobs' lanes */
 #include "midi_learn.c"                           /* MIDI LEARN (1.5): GLO + D4, a knob, a CC */
 

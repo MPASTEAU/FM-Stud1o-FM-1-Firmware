@@ -15,11 +15,7 @@ static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
  * strikes runs code gone from the flash's cache (up to 0.8 ms of misses: a half took 3.4 ms of its 2.9 now and then, a
  * click); now it may take up to twice its time and the DMA still gets its half: the ones after catch up. 2.9 ms more
  * latency (a key: ~7 ms in all). In the RAM the RAM-run debug kept (app.ld XRAM) */
-static int32_t ahead[HALF_WORDS]
-#ifndef __MACH__
-    __attribute__((section(".xram"), aligned(4)))
-#endif
-    ;
+static int32_t ahead[HALF_WORDS] XRAM_BSS;
 
 /* diagnostics, kept across resets and UBOOT entry: read with `fm1t memr` */
 #define DBG_MAGIC 0x44424731u                       /* "DBG1" */

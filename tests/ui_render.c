@@ -666,7 +666,7 @@ static void state(void)                          /* a playing song with steps on
     uint32_t i;
     ui_power_on();
     ms_reset();
-    for (i = 0; i < NTRK; i++) { sus_forget(i); trk[i].p[P_AHOLD] = 0; trkx[i].rsv &= (uint8_t)~MS_UNLINK; }
+    for (i = 0; i < NTRK; i++) { sus_forget(i); trk[i].p[P_AHOLD] = 0; trkx[i].rsv &= (uint8_t)(MS_UNLINK - 1u); }
     if (mx_master) mx_master = 0;
     seq_fill = 0;                                /* (1.5.5: GLO's FILL, held in layer_glo_fill only) */
     if (large_on) ui_prefs |= PREF_LARGE;
@@ -792,7 +792,7 @@ enum { S_HOME, S_HOME_IDLE, S_MESSAGE, S_MESSAGE_KEY, S_MESSAGE_NOFILE, S_MESSAG
        S_DETAIL, S_DETAIL_PLAYING, S_DETAIL_REST, S_DETAIL_DRUM, S_ROLL_MARKS, S_DRUM_MARKS, S_HELP_DETAIL,
        S_DETAIL_COND, S_DETAIL_FILL, S_AUTO_COND, S_GLO_FILL, S_SEQ_QNT, S_SEQ_QNT_OFF, S_SEQ_QNT_64, S_CONFIRM_CLEAR_PAT,
        S_MENU_SELECT, S_PROJECT_ERASE, S_CONFIRM_ERASE_PROJ, S_CONFIRM_CLEAN,
-       S_MENU_MIDI_TRACK, S_MENU_MIDI_TCH_UNUSED, S_MENU_MIDI_AUTO, S_HOME_TRACKS_MIDI, S_MIXER_MIDI, S_EDIT_PHASE_FOLD, S_FX_CHAIN, S_FX_DIST, S_FX_EQ, S_FX_EQ2, S_FX_EQ_BOOST, S_FX_SENDS, S_FX_SC, S_MASTER, S_MASTER_CUT, S_FX_COMP, S_COUNT };
+       S_MENU_MIDI_TRACK, S_MENU_MIDI_TCH_UNUSED, S_MENU_MIDI_AUTO, S_HOME_TRACKS_MIDI, S_MIXER_MIDI, S_EDIT_PHASE_FOLD, S_FX_CHAIN, S_FX_DIST, S_FX_EQ, S_FX_EQ2, S_FX_EQ_BOOST, S_FX_SENDS, S_FX_SC, S_MASTER, S_MASTER_CUT, S_MASTER_PROG, S_FX_COMP, S_COUNT };
 static const char *const S_NAME[S_COUNT] = {"home", "home_idle", "message", "message_key", "message_nofile", "message_big", "user",
     "project", "song_empty", "song", "step", "auto_steps", "auto_add_chance", "automation", "drum",
     "drum_hand", "drum_cym", "mixer", "mixer_from_home", "mixer_pan", "env", "env_dest", "lfo", "fx", "slicer", "dly", "scl", "chord", "chord_wide", "chord_off", "chord_kit", "arp",
@@ -823,7 +823,7 @@ static const char *const S_NAME[S_COUNT] = {"home", "home_idle", "message", "mes
     "detail_cond", "detail_fill", "auto_cond", "layer_glo_fill", "layer_seq_quantize", "layer_seq_quantize_off",
     "layer_seq_quantize_64", "confirm_clear_pattern",
     "menu_select", "project_erase", "confirm_erase_project", "confirm_clean",
-    "menu_midi_track", "menu_midi_channels_unused", "menu_midi_auto_select", "home_tracks_midi", "mixer_midi", "edit_phase_fold", "fx_chain", "fx_dist", "fx_eq", "fx_eq_bands", "fx_eq_boost", "fx_sends", "fx_sc", "master", "master_cut", "fx_comp"};
+    "menu_midi_track", "menu_midi_channels_unused", "menu_midi_auto_select", "home_tracks_midi", "mixer_midi", "edit_phase_fold", "fx_chain", "fx_dist", "fx_eq", "fx_eq_bands", "fx_eq_boost", "fx_sends", "fx_sc", "master", "master_cut", "master_prog", "fx_comp"};
 
 /* the STEP page's piano roll (ui_graph.c graph_roll) on track 1, stopped unless said: an empty pattern; ACID in
  * A minor; POLY chords (Am7 F C G, tied); a line with ties, slides and accents in C major; LEN 32 on its second
@@ -1159,7 +1159,7 @@ static void setup(int s)
     case S_DLY: TSEL->p[P_DLY] = 50; go_title("DELAY"); break;
     case S_FX_CHAIN: TSEL->p[P_DIST] = 40; fx_unit_set(TSEL, 3, 1); TSEL->p[P_EQ1G] = 20; TSEL->p[P_ITYPE] = 6; TSEL->p[P_FXORD] = 13; TSEL->p[P_REV] = 60; TSEL->p[P_DLY] = 30; trkx[song.sel].tap[2] = 2; go_title("CHAIN"); break;
     case S_FX_DIST: TSEL->p[P_DIST] = 70; TSEL->p[P_DOUT] = -20; TSEL->p[P_DCOL] = 30; go_title("DIST"); break;
-    case S_MASTER: case S_MASTER_CUT: {                 /* the MASTER on HOME: holds of tracks 1 3 4, 2 not linked */
+    case S_MASTER: case S_MASTER_CUT: case S_MASTER_PROG: {                 /* the MASTER on HOME: holds of tracks 1 3 4, 2 not linked */
         uint32_t i;
         tracks_scene(0);
         ms_reset();
@@ -1176,7 +1176,15 @@ static void setup(int s)
                 sus_cut |= (uint8_t)(1u << i);
         }
         trkx[1].rsv |= MS_UNLINK;
-        ms_sel = s == S_MASTER ? 1 : 0;
+        if (s != S_MASTER_CUT) {                            /* (track 3 in CHORD, its LOOP playing) */
+            trkx[2].rsv |= (uint8_t)(MSM_CHORD << MS_MODE_S);
+            static const char *const PG = "0m 8J 3M 10M 0b 5o 8K 7d";
+            prog_t g;
+            pr_parse(PG, &g);
+            pr_put(&g, 0);
+            pr.on = s == S_MASTER_PROG;
+        }
+        ms_sel = s == S_MASTER ? 2 : 0;
         mx_master = 1;
         go_home();
         break;

@@ -589,6 +589,7 @@ static void engine_block(track_t *t)
             t->preset = 0;
         }
         t->engine = eng_idx(t->eng_req);
+        (void)eng_region((uint32_t)(t - trk));
         eng_mem_claim(t);                               /* its state region, before the waiting notes */
         t->xf_on = 0;
         t->nmono = 0;
@@ -606,7 +607,7 @@ static void engine_block(track_t *t)
                 trk_note_on(t, t->xp_note[i], t->xp_vel[i]);
         }
     }
-    if (!eng_fits((uint32_t)(t - trk), t->engine))     /* (an engine set directly: power-on, a test) */
+    if (!eng_fits((uint32_t)(t - trk), t->engine) || !eng_region((uint32_t)(t - trk)))   /* (an engine set directly: power-on, a test) */
         t->engine = t->eng_req = 0;
     eng_mem_claim(t);
     for (i = 0; i < 8u; i++)                            /* the engine's own values, for a later fade */

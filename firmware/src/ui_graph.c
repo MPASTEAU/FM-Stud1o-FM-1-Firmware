@@ -3231,12 +3231,16 @@ static void draw_live(void)
  * under it the project's tracks: linked in their colour, not DIM; the one picked ringed; a bar over those holding */
 static void draw_master(void)
 {
-    uint32_t held, r, k, n = trk_count(), cut = ms_cut(), lit, sig;
+    uint32_t held, r, k, n = trk_count(), cut = ms_cut(), lit, sig, bar, now;
+    const mlp_part_t *mp;
     int32_t h = (int32_t)graph_h(), p = TR_W / (int32_t)NTRK, w = p - 4, bh = w + 40, y = 30, x;   /* (two canvases: the root, the tracks) */
-    char b[24], c[12];
+    char b[40], c[12];
     r = ms_root(&held);
     lit = ms_lit();
-    sig = 0x4D535452u + r * 31u + held * 131u + cut * 7u + lit * 7919u + ms_cur() * 104729u + n * 13u + (uint32_t)ux.gen * 3u;
+    mp = &mlp.p[mlp_cur()];
+    now = song.playing && mlp_on() && !mlp.re && mlp.abs >= mlp.base && mp->n ? (uint32_t)(mlp_at(mp, mlp.abs - mlp.base) - mp->ev) + 1u : 0u;
+    bar = song.playing && mlp.abs >= mlp.base ? (mlp.abs - mlp.base) / 16u + 1u : 0u;   /* (its LOOP's bar) */
+    sig = 0x4D535452u + r * 31u + held * 131u + cut * 7u + lit * 7919u + ms_cur() * 104729u + n * 13u + (mlp.st * 5u + mp->bars * 17u + now * 7u + (pr.on != 0) * 3u + mlp_cur() * 11u + mlp.off * 23u + bar * 1009u) * 65599u + (uint32_t)ux.gen * 3u;
     for (k = 0; k < NTRK; k++)
         sig = sig * 31u + (uint32_t)ms_linked(k) + (uint32_t)(ms_sh[k] + 64) * 4u +
               2u * (uint32_t)((sus_any(k) || trk[k].nheld) && !sus_is_cut(k)) + 1024u * (uint32_t)ms_fixed(&trk[k]);
@@ -3245,17 +3249,54 @@ static void draw_master(void)
     ui.graph_sig = sig;
     cv_begin(240, (uint32_t)(h - bh), T_BG);
     cv_rrect(3, 0, TR_W, h, 5, T_SURF, T_BG);
+    if (pr.on && !mlp.st) {                             /* its PROGRESSION: the mood and number, the chords, the one now lit */
+        str_cpy(b, !mp->n ? "TURN PRESETS OR DICE" : PR_MOOD[pr.mood], sizeof b);
+        if (mp->n && pr.num) {
+            str_cpy(b + str_len(b), " ", 2);
+            fmt_int(b + str_len(b), pr.num);
+        }
+        if (mp->n && mlp.form)
+            str_cpy(b + str_len(b), mlp_cur() ? "   B" : "   A", 5);
+        if (mp->n && mlp.off)
+            str_cpy(b + str_len(b), "   OFF", 7);
+        else if (mp->n && !song.playing)
+            str_cpy(b + str_len(b), "   PRESS PLAY", 14);
+        cv_text_in(0, 7, 240, &AF_S, b, T_MID, T_SURF);
+        for (k = 0; k < mp->n && k < 8u; k++) {
+            char nm[8];
+            int32_t cx = 8 + (int32_t)(k & 3u) * 57, cy = (mp->n > 4u ? 23 : 34) + (int32_t)(k >> 2) * 25;
+            uint16_t bg = now == k + 1u ? T_ACCENT : T_RAISE;
+            cv_rrect(cx, cy, 53, 22, 4, bg, T_SURF);
+            cv_text_in(cx, cy + CAP_IN(S, 22), 53, &AF_S, pr_name(nm, &mp->ev[k]), now == k + 1u ? T_INK : T_TEXT, bg);
+        }
+        goto tracks;
+    }
     str_cpy(b, N_NOTE[lit % 12u], sizeof b);
     cv_text_in(0, 14, 240, &AF_L, b, cut ? T_DIM : T_TEXT, T_SURF);
-    if (cut)
+    if (mlp.st == MLP_ARM)
+        str_cpy(b, song.playing ? "REC: PRESS A KEY" : "REC: PRESS PLAY", sizeof b);
+    else if (mlp.st == MLP_REC) {
+        str_cpy(b, "REC BAR ", sizeof b);
+        fmt_int(b + 8, (int32_t)(bar ? bar : 1u));
+    } else if (cut)
         str_cpy(b, "CUT: PRESS A KEY", sizeof b);
+    else if (mp->bars && !mlp.off) {
+        str_cpy(b, "LOOP ", sizeof b);
+        fmt_int(b + 5, (int32_t)(bar ? bar : mp->bars));
+        if (bar) {
+            str_cpy(b + str_len(b), "/", 2);
+            fmt_int(b + str_len(b), (int32_t)mp->bars);
+        } else
+            str_cpy(b + str_len(b), mp->bars > 1u ? " BARS" : " BAR", 6);
+    }
     else if (!held)
         str_cpy(b, "NOTHING HELD", sizeof b);
     else {
         fmt_int(b, (int32_t)held);
         str_cpy(b + str_len(b), held > 1u ? " NOTES HELD" : " NOTE HELD", 14);
     }
-    cv_text_in(0, 52, 240, &AF_S, b, T_MID, T_SURF);
+    cv_text_in(0, 52, 240, &AF_S, b, mlp.st ? T_REC : T_MID, T_SURF);
+tracks:
     cv_blit(0, graph_y());
     cv_begin(240, (uint32_t)bh, T_BG);
     cv_rrect(3, -20, TR_W, bh + 20, 5, T_SURF, T_BG);

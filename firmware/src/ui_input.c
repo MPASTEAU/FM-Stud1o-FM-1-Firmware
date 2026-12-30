@@ -255,9 +255,12 @@ static uint32_t play_leds(void)
             }
         m |= hit << k;
     }
-    for (i = trk_index(t), k = 0; sus_any(i) && !sus_is_cut(i) && k < 27u; k++) {   /* (Dah) SUSTAIN: the keys latched */
-        note = kb_map(t, k);
-        m |= (uint32_t)(note < 128u && sus_bit(SUS_ROOT(i), note)) << k;
+    if (sus_any(trk_index(t)) && !sus_is_cut(trk_index(t))) {   /* (Dah) SUSTAIN: the keys latched, where the MASTER has them */
+        uint8_t sx[MS_TAB], zx[MS_TAB];
+        n = ms_keys(t, sx, zx);
+        for (k = 0; k < 27u; k++)
+            for (i = 0, note = kb_map(t, k); i < n; i++)
+                m |= (uint32_t)(zx[i] == note) << k;
     }
     return m | midi_leds(t);
 }
@@ -535,8 +538,12 @@ static void ui_leds(void)
         for (c = 0; c < FM1_NCOL; c++)
             nl[c] = nd[c] = nm[c] = nb[c] = nh[c] = 0;
         led_put(nb, panel.btn[B_FX], 1);
+        if (ui.home && mlp.st)
+            led_put(mlp.st == MLP_ARM ? nb : nl, panel.btn[B_REC], 1);
+        if (ui.home && pr.on)
+            led_put(nl, panel.btn[B_EDIT], 1);
         if (!name_on() && !live_on()) {                 /* its keys: the root lit, breathing while the holds are cut */
-            int32_t kk = (int32_t)ms_shown(ms_lit()) - 53 - 12 * song.octave;
+            int32_t kk = (int32_t)ms_lit() - 53 - 12 * song.octave;
             if (kk >= 0 && kk < 27)
                 led_put(ms_cut() ? nb : nl, 14u + (uint32_t)kk, 1);
             for (c = 0; c < 27u; c++)
@@ -595,24 +602,94 @@ static int32_t accel(uint32_t role, int32_t s, int32_t range)
     return s * (int32_t)acc_rate(role, s, range > 64 ? 8u : 4u);   /* (the cap) */
 }
 
-/* (Dah) the MASTER on HOME: KNOB 1 a track, 2 its LINK to the MASTER's keys, 3 the linked tracks' SHIFT, 4 their HOLDS cut
+/* (Dah) the MASTER's LOOP (ms_loop.c) to the heap and back: 128 + its FORM (+ 64: OFF), the key, A's bars and changes, B's, then each
+ * change's 4 bytes. Main loop */
+static __attribute__((noinline)) void mlp_store(void)
+{
+    static uint8_t b[6u + 8u * MLP_MAX] XRAM_BSS;
+    int32_t at;
+    uint32_t i, k, n, say = mlp.dirty;
+    uint8_t *q = b + 6;
+    if (mlp.load) {
+        mlp.load = 0;
+        pr.num = pr.hn = pr.hi = pr.spd = 0;
+        at = ps_find(0, 0);
+        n = at < 0 ? 0u : ps_rlen((uint32_t)at);
+        if (n < 10u || n > sizeof b)
+            return;
+        memcpy(b, ps_heap + at + 4u, n);
+        if ((b[0] & 63u) >= MLP_NFORM || !(b[0] >> 7) || !b[1] || b[1] > 36u || b[2] > MLP_BARS || b[4] > MLP_BARS ||
+            b[3] > MLP_MAX || b[5] > MLP_MAX || !b[2] != !b[3] || !b[4] != !b[5] || n != 6u + 4u * (b[3] + b[5]))
+            return;
+        fm1_irq_off();
+        for (k = 0; k < 2u; k++) {
+            for (i = 0; i < b[3u + 2u * k]; i++, q += 4) {
+                mlp.p[k].ev[i].at = (uint16_t)(q[0] | q[1] << 8);
+                mlp.p[k].ev[i].sh = (int8_t)clamp((int32_t)q[2] - 64, -48, 48);
+                mlp.p[k].ev[i].h = q[3];
+            }
+            mlp.p[k].n = (uint8_t)i;
+            mlp.p[k].bars = b[2u + 2u * k];
+        }
+        mlp.form = b[0] & 63u;
+        mlp.off = b[0] >> 6 & 1u;
+        ms_x.key = b[1];
+        ms_x.mask = (uint16_t)ms_mask(b[1]);
+        fm1_irq_on();
+        return;
+    }
+    mlp.dirty = 0;
+    if (!(mlp.p[0].bars | mlp.p[1].bars)) {
+        ps_del(0, 0);
+        return;
+    }
+    b[0] = (uint8_t)(128u + 64u * mlp.off + mlp.form);
+    b[1] = ms_x.key ? ms_x.key : 1u;
+    for (k = 0; k < 2u; k++) {
+        b[2u + 2u * k] = mlp.p[k].bars;
+        b[3u + 2u * k] = mlp.p[k].bars ? mlp.p[k].n : 0u;
+        for (i = 0; i < b[3u + 2u * k]; i++, q += 4) {
+            q[0] = (uint8_t)mlp.p[k].ev[i].at;
+            q[1] = (uint8_t)(mlp.p[k].ev[i].at >> 8);
+            q[2] = (uint8_t)(mlp.p[k].ev[i].sh + 64);
+            q[3] = mlp.p[k].ev[i].h;
+        }
+    }
+    if (ps_put(0, 0, b, (uint32_t)(q - b)))
+        ui_message("MEMORY FULL");
+    else if (say == 2u) {
+        pr.num = 0;
+        ui_message("LOOP RECORDED");
+    }
+}
+/* (Dah) the MASTER on HOME: KNOB 1 a track, 2 how it follows the MASTER's keys (OFF SHIFT BASS CHORD), 3 the KEY of CHORD, 4 their HOLDS cut
  * (left) or back (right) */
 static void ms_knob(uint32_t k, int32_t s)
 {
     uint32_t i = ms_cur();
+    if (pr.on) {                                        /* (EDIT: the PROGRESSIONS' knobs: MOOD FORM DOSE DICE) */
+        pr_knob(k, s);
+        return;
+    }
     if (k == 0u)
         ms_sel = (uint8_t)clamp((int32_t)i + (s > 0 ? 1 : -1), 0, (int32_t)trk_count() - 1);
     else if (k == 1u) {
         if (ms_fixed(&trk[i]))
             ui_message("NO PITCH THERE");
         else
-            trkx[i].rsv = (uint8_t)((trkx[i].rsv & ~MS_UNLINK) | (s > 0 ? 0u : MS_UNLINK));
+        {
+            uint32_t v = trkx[i].rsv & MS_UNLINK ? 0u : 1u + ms_mode(i);
+            v = (uint32_t)clamp((int32_t)v + (s > 0 ? 1 : -1), 0, MSM_N);
+            fm1_irq_off();
+            trkx[i].rsv = (uint8_t)((trkx[i].rsv & (MS_UNLINK - 1u)) | (v ? (v - 1u) << MS_MODE_S : MS_UNLINK));
+            ms_req |= MSR_REDO;
+            fm1_irq_on();
+        }
+    } else if (k == 2u) {
+        song.g[G_MKEY] = (int16_t)clamp(song.g[G_MKEY] + accel(EN_K1 + 2u, s, 36), 0, 36);
     } else {
         fm1_irq_off();                                  /* (the audio ISR takes them) */
-        if (k == 2u)
-            ms_rd = (int8_t)clamp(ms_rd + s, -48, 48);
-        else
-            ms_req = (uint8_t)((ms_req & ~(MSR_BACK | MSR_CUT)) | (s > 0 ? MSR_BACK : MSR_CUT));
+        ms_req = (uint8_t)((ms_req & ~(MSR_BACK | MSR_CUT)) | (s > 0 ? MSR_BACK : MSR_CUT));
         fm1_irq_on();
     }
 }
@@ -2413,12 +2490,26 @@ static void ui_input(void)
     save = btn_hold(&ui.save_t0, B_SAVE, now, !ui.menu && !ui.confirm);   /* (held: no tap) */
     if (((pressed >> panel.btn[B_OCTDN]) & 1u) && ((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) && ui.confirm)
         ui.save_t0 |= 2u;                               /* (Dah: OCT- cancels the dialog; SAVE let go is no tap then) */
+    {                                                   /* (Dah) the MASTER's keys have their own octave, 0 as it opens */
+        static uint8_t mw;
+        if (mx_master && !mw) {
+            oct_trk[song.sel % NTRK] = (int8_t)song.octave;
+            song.octave = 0;
+            ms_src = 0;
+        } else if (!mx_master && mw)
+            song.octave = oct_trk[song.sel % NTRK];
+        mw = mx_master != 0;
+    }
+    if (mx_master)
+        ms_guess();
+    if (mlp.load | mlp.dirty)
+        mlp_store();
     kb_master = (uint8_t)(!mx_master ? 0u : ui.menu || ui.confirm || name_on() || live_on() ? 1u : 2u);   /* (2: its keys
                                                          * the linked tracks' holds, seq.c ms_key) */
     if (mx_master && !ui.menu && !ui.confirm) {         /* .. FX, PLAY and FX's OCT+ OCT- REC only; ALGO leaves it */
         uint32_t ok = 1u << panel.btn[B_FX] | 1u << panel.btn[B_PLAY] | 1u << panel.btn[B_HOME];
         if (ui.home)
-            ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN];
+            ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_REC] | 1u << panel.btn[B_EDIT];
         if (!ui.home && cur_page()->fam == FAM_FX)
             ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_REC];
         if (pressed & ~ok)
@@ -2433,6 +2524,30 @@ static void ui_input(void)
         if (ui.rec_t0 && !(ok >> panel.btn[B_REC] & 1u)) ui.rec_t0 |= 2u;
         home = save = BT_NONE;
         if (!(ok >> panel.btn[B_REC] & 1u)) rec = BT_NONE;
+        if (ui.home) {                                  /* (Dah) its LOOP: REC arms, closes; held, clears it */
+            static uint32_t rt;
+            uint32_t dn = (fm1_in.buttons >> panel.btn[B_REC]) & 1u;
+            if ((pressed >> panel.btn[B_REC]) & 1u)
+                rt = fm1_ms | 1u;
+            if (rt && (!dn || (int32_t)(fm1_ms - rt) >= 700)) {
+                fm1_irq_off();
+                if (dn)
+                    mlp_clear(), pr.num = pr.spd = 0;
+                else
+                    mlp_tap();
+                fm1_irq_on();
+                if (dn || mlp.st == MLP_ARM)
+                    ui_message(dn ? "LOOP CLEARED" : song.playing ? "REC: PRESS A KEY" : "REC: PRESS PLAY");
+                rt = 0;
+            }
+            if ((pressed >> panel.btn[B_EDIT]) & 1u) {  /* (EDIT: the PROGRESSIONS' knobs, and back) */
+                pr.on = !pr.on;
+                ui.force = 1;
+            }
+            pressed &= ~(1u << panel.btn[B_REC] | 1u << panel.btn[B_EDIT]);
+            ui.rec_t0 = 0;
+            rec = BT_NONE;
+        }
     }
     layer_lock_input(pressed);                          /* (#83: a button closes a locked layer) */
     layer_arm(pressed, now);
@@ -2443,6 +2558,10 @@ static void ui_input(void)
                   ui.ml.on || ka_chain_page() ||
                   ka.st);                               /* (Dah: the octave, where nothing else takes OCT- / OCT+) */
     oct = oct_taps(pressed, !oct_plain);                /* (on their release; a tap where its press began) */
+    if ((oct & 0x33u) && !(oct & 4u) && ms_page() && pr.on) {                    /* (Dah) the PROGRESSIONS: OCT- slower, OCT+ faster */
+        pr_speed(oct & 0x11u ? -1 : 1);
+        oct = 0;
+    }
     oct = layer_oct(pressed, oct);                      /* (a SET layer's OCT-: its own) */
     layer_masks();                                      /* seq.c: keys pressed with a layer's button are its own */
     lay = layer_held();
@@ -2870,6 +2989,8 @@ static void ui_input(void)
     if (!lay && (s = panel_enc(EN_PRESET)) != 0) {
         if (live_on())
             live_vol(100 - (int32_t)live_cut[song.sel % NTRK] + accel(EN_PRESET, s, 100));   /* (Dah) LIVE: the volume */
+        else if (ms_page())
+            pr_pick(s);                                 /* (Dah) the MASTER: a PROGRESSION */
         else if (mx_master)
             cards_say("MASTER: FX ONLY", "TURN \x02" "ALGORITHM\nFOR A TRACK");              /* (Dah: no sound to load there) */
         else if (detail_on() && !chain_busy())

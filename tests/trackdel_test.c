@@ -242,6 +242,10 @@ int main(void)
     ok &= !tv[3].n;
     bad += check("  the SONG after it: each track's notes at the samples they had, as the track it was", ok);
     pfs.ok = 0;
+    {
+        static const uint8_t LP[14] = {128, 1, 4, 2, 0, 0, 0, 0, 64, 0, 32, 0, 69, 0};   /* (the MASTER's LOOP goes along: record 0) */
+        (void)ps_put(0, 0, LP, sizeof LP);
+    }
     ok = !pfs_write(1, "DEL");
     for (k = 0; k < NTRK; k++)                   /* (the music gone) */
         track_defaults_steps(&trk[k]);
@@ -249,7 +253,8 @@ int main(void)
     motion.count = 0;
     chain_defaults(&chain_config);
     song.ntrk = 1;
-    ok &= !pfs_read(1) && trk_count() == 3u && trk[2].p[P_DKSRC] == 2 && !song_play();
+    ps_del(0, 0);
+    ok &= !pfs_read(1) && trk_count() == 3u && ps_find(0, 0) >= 0 && ps_heap[ps_find(0, 0) + 16] == 69u && trk[2].p[P_DKSRC] == 2 && !song_play();
     for (k = 0; k < 3u; k++)
         ok &= same(&tv[k], &before[k + 1u]);
     bad += check("  saved as a project, the music gone, opened: three tracks playing the same", ok);

@@ -132,8 +132,8 @@ packages the installer does not recognise. No M-VAVE file is included in this re
 | VOICE | Formant synthesizer (Klatt-style cascade): sung vowels, choir ensemble |
 | TRIO | Three oscillators with ring mod and hard sync into a multimode filter, 8-bit home-computer style |
 | WHEEL | Tonewheel organ: nine drawbar partials |
-| GRAIN | Granular engine over the sample material (tracks 1 and 2 only) |
-| PHYS | Physical models ported from DaisySP and Rings: modal, strings, resonator, sympathetic strings (tracks 1 and 2 only) |
+| GRAIN | Granular engine over the sample material (any two tracks at a time, with PHYS) |
+| PHYS | Physical models ported from DaisySP and Rings: modal, strings, resonator, sympathetic strings (any two tracks at a time, with GRAIN) |
 | DRUM | 8-lane drum kit (KICK, SNARE, CLAP, HAT CL, HAT OP, TOM, RIM, BELL) with a per-lane designer and layered SYN TONE / NOISE / METAL voices |
 | NOISE | Analog-style, dust and shift-register noise through a resonant filter |
 | FM6 | Six-operator FM (msfa port): 32 algorithms, per-operator pages |
@@ -251,6 +251,7 @@ KNOB 1 picks the row, KNOB 2 changes its value. Holding OCT- and OCT+ at power-o
 
 - USB: MIDI (in / out, clock, the editor protocol, updates), **USB audio input** (the master output to the computer,
   stereo 44.1 / 48 kHz) and a **USB serial console**.
+- MASTER page: its keys move the linked tracks (LINK: SHIFT, BASS, or CHORD, voiced to the nearest notes); REC records the changes as a loop; PRESETS and DICE pick, vary or make up chord progressions by mood (EDIT), with a part B.
 - MIDI IN over USB and TRS: channels 1–8 to tracks 1–8 (or other routings), clock sync, MIDI learn, program change.
 - **Serial console** (any terminal on the FM-1's CDC port, read-only diagnostics): `status` (version, how the second
   core started, …), `prof` (each audio stage's average and worst cost per 2.9 ms block: events, each part's render,

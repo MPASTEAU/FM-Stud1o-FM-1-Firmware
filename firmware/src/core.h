@@ -24,8 +24,8 @@
 
 /* ------------------------------------------------------------ sizes --- */
 #define NVOICE 8                 /* voices per part, and the budget shared by all parts */
-#define NPART 8                  /* synth parts: tracks 1..8 (Felucca: 4). Parts 5..8 are light: no PHYS,
-                                  * no GRAIN (engines.c NPART_BIG, eng_fits) */
+#define NPART 8                  /* synth parts: tracks 1..8 (Felucca: 4). PHYS and GRAIN
+                                  * on two of them at a time (engines.c NPART_BIG, eng_fits) */
 #define PROJ_NP_W 114u           /* (Dah) the parameters FUN10 / FUNX store: up to P_DKAMT, the eight engine values */
 #define NTRK_V10 4u              /* the tracks of every stored format up to FUN10 (Felucca's) */
 #define NTRK NPART               /* tracks (the formats and the protocol count these): every track is a part */
@@ -109,6 +109,13 @@ enum {                          /* per-track parameters */
 };
 #define P_DKREL P_ED_FX                  /* DUCK's release in the byte P_ED_FX kept (nothing read it) */
 
+/* (Dah) state in the RAM the RAM-run debug kept (app.ld XRAM, under 8 KB; zeroed at boot) */
+#ifdef __MACH__
+#define XRAM_BSS
+#else
+#define XRAM_BSS __attribute__((section(".xram"), aligned(4)))
+#endif
+
 enum {                          /* global parameters */
     G_BPM, G_SWING, G_CLOCK, G_TUNE,
     G_DTIME, G_DFDBK, G_DCOLOR, G_DMIX,
@@ -129,6 +136,8 @@ enum {                          /* global parameters */
 };
 #define G_MCOMP G_DRLVL                  /* (Dah) the MASTER's COMPRESSOR (fx_comp.c), in the ids the GM drums left */
 #define G_MREL G_DRREV
+#define G_MKEY G_SYNC                    /* (Dah) the key the MASTER moves chords in (seq.c ms_mask): 0 AUTO; the id of an old
+                                          * placeholder, stored 0 */
 
 /* stored parameters of an older layout -> today's P_* order. A store keeps np = the P_COUNT it was
  * written with; common parameters are only ever added just before P_E0, so the first np - 8 are

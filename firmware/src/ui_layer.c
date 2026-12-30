@@ -358,7 +358,8 @@ static void edit_load(uint32_t e, int32_t step)
  * right again the roll, ...): the selected track's sound rolled, its engine kept. KNOB 3 the dose: SMALL (+-15 % of a
  * value's range), MID (+-40 %, a list value one in three, one TRAIT), both from where the sound is; WILD a sound anew:
  * one of the engine's presets or two crossed (dc_base), moved a little, its lists and intervals rolled, and two TRAITS
- * (dc_trait: one strong character each, the rest left alone: all of it rolled flat sounds average every time).
+ * (dc_trait: one strong character each, the rest left alone: all of it rolled flat sounds average every time); SYNTH: WILD,
+ * the engine rolled too (dc_engine: any the track can play but DRUM and SLICE).
  * Never LEVEL PAN TUNE nor out of tune: intervals are octaves, fifths, fourths; a PITCH envelope only down to SUS 0; a
  * sample's source one that has data. One roll kept to go back to (swapped: its engine's).
  * The STYLE (KNOB 2): ANY as above; the others hold the envelope and the sends in their own ranges (a value outside
@@ -397,9 +398,9 @@ static const uint16_t DC_ST[DC_NSTYLE] = {               /* the traits each STYL
     DT(FILTER) | DT(MOVE) | DT(DIRT) | DT(SWIRL) | DT(RAW) | DT(TREM) | DT(SPACE),
 };
 #define DC_N (sizeof DC_COM + 8u)
-static const char *const DC_DOSE[3] = {"SMALL", "MID", "WILD"};
+static const char *const DC_DOSE[4] = {"SMALL", "MID", "WILD", "SYNTH"};   /* (SYNTH: WILD on a synth picked at random) */
 #define DC_MS 150u
-static struct { int8_t v[48]; uint8_t eng, ok, b, dose, style; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll);
+static struct { int8_t v[48]; uint8_t eng, ok, b, dose, style, eng2; uint32_t rnd, t; } dc;   /* v: the other side (b: on the roll);
                                                          * every value fits 8 bits; on DRUM its lanes */
 _Static_assert(DC_N <= 48u && DV_NLANE * DL_NF <= 48u, "DICE: the sound kept");
 #define DD_NSTYLE 5                                    /* (DRUM's STYLEs: dd_roll below) */
@@ -672,6 +673,43 @@ static void dc_safe(uint32_t e, int16_t *n)
         q[2] = (int16_t)dc_rg(24, 60);
     }
 }
+/* SYNTH: the engine rolled, another than e when there is one (its own order's; no drums, no slices of a break) */
+static uint32_t dc_engine(uint32_t e)
+{
+    uint32_t k, x;
+    for (k = 0; k < 40u; k++) {
+        x = eng_vis(dc_rand() % NENG_SHOWN);
+        if (x != e && x != ENGI_DRUM && ENGINES[x] != &ENG_SLICE && ENGINES[x]->npresets && eng_fits(song.sel, x))
+            return x;
+    }
+    return e;
+}
+/* the track's engine e, its values v (DC's order, as int16 or the kept bytes): under a sound load's silence */
+static void dc_set(track_t *t, uint32_t e, const int16_t *n)
+{
+    uint32_t i, was = t->eng_req % NENGINES;
+    if (e != was)
+        load_begin(t, LOAD_SOUND);                      /* (its automation follows, as an engine picked) */
+    else
+        snd_cut(t);                                     /* (what is held fades, then plays the new sound) */
+    fm1_irq_off();
+    t->eng_req = (uint8_t)e;
+    for (i = 0; i < DC_N; i++) {
+        const param_desc_t *d = param_desc_of(e, dc_id(i));
+        t->p[dc_id(i)] = (int16_t)clamp(n[i], d->min, d->max);
+    }
+    if (e != was)
+        t->preset = t->user = 0;
+    fm1_irq_on();
+    if (e != was) {
+        fm6_track_loaded(t);
+        load_end(t);
+        sync_reload = 1;
+    } else {
+        fm6_poll();                                     /* (FM6: its voice there before the notes) */
+        snd_back(t);
+    }
+}
 static void dc_swap(void);
 static void dc_knob(int32_t s)                          /* KNOB 4 */
 {
@@ -713,6 +751,10 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
         dc.eng = (uint8_t)e;
         dc.ok = 1;
         dc.b = 1;
+        dc.eng2 = (uint8_t)e;
+        if (dc.dose >= 3u)
+            e = dc_engine(e);
+        dc.eng = (uint8_t)e;
         if (dc.dose >= 2u)
             dc_base(e, n);
         else
@@ -739,7 +781,7 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
                 hi = v > hi ? v : hi;
                 n[i] = (int16_t)clamp(v + dc_rg(-w, w), lo, hi);
             }
-        for (k = 0; k < dc.dose; k++) {                 /* the traits: MID one, WILD two */
+        for (k = 0; k < dc.dose && k < 2u; k++) {                 /* the traits: MID one, WILD two */
             for (j = 0; j < 32u; j++) {
                 i = dc_rand() % DT_N;
                 if (((DC_ST[st] & ~m) >> i) & 1u)
@@ -782,13 +824,7 @@ static void dc_knob(int32_t s)                          /* KNOB 4 */
             dc_safe(e, n);
         if (DC_SV[st] != 0xFFu)
             *dc_p(n, P_VOICE) = DC_SV[st];
-        snd_cut(t);                                     /* (what is held fades, then plays the new sound) */
-        for (i = 0; i < DC_N; i++) {
-            const param_desc_t *d = param_desc_of(e, dc_id(i));
-            t->p[dc_id(i)] = (int16_t)clamp(n[i], d->min, d->max);
-        }
-        fm6_poll();                                     /* (FM6: its voice there before the notes) */
-        snd_back(t);
+        dc_set(t, e, n);
     }
     ui.force = 1;
     dc_hear();
@@ -816,14 +852,17 @@ static void dc_swap(void)                               /* the sound before the 
         dc_hear();
         return;
     }
-    snd_cut(t);
-    for (i = 0; i < DC_N; i++) {
-        int16_t x = t->p[dc_id(i)];
-        t->p[dc_id(i)] = dc.v[i];
-        dc.v[i] = (int8_t)x;
+    {
+        int16_t n[DC_N];
+        for (i = 0; i < DC_N; i++) {
+            n[i] = dc.v[i];
+            dc.v[i] = (int8_t)t->p[dc_id(i)];
+        }
+        i = dc.eng;
+        dc.eng = dc.eng2;
+        dc.eng2 = (uint8_t)i;
+        dc_set(t, dc.eng, n);
     }
-    fm6_poll();
-    snd_back(t);
     dc.b ^= 1u;
     ui.force = 1;
     dc_hear();
@@ -1152,7 +1191,7 @@ static void layer_knob(uint32_t k, int32_t s)
         else if (TSEL->eng_req % NENGINES == ENGI_DRUM)
             dh_set(song.sel, (uint32_t)clamp((int32_t)dh_get(song.sel) + (s > 0 ? 1 : -1), 0, 7));   /* .. DRUM: HUMAN */
         else
-            dc.dose = (uint8_t)clamp((int32_t)dc.dose + (s > 0 ? 1 : -1), 0, 2);   /* .. its dose */
+            dc.dose = (uint8_t)clamp((int32_t)dc.dose + (s > 0 ? 1 : -1), 0, 3);   /* .. its dose */
     } else if (l == LAYER_REC) {                        /* (Dah) as SEQ: KNOB 1 the rows, KNOB 2 the row's value (CLEAR: asked) */
         if (k == 0u) {
             seq_row(s);
@@ -1746,7 +1785,7 @@ static void layer_cards(uint32_t l)
                         ICON_PROB);
         }
         if (TSEL->eng_req % NENGINES != ENGI_DRUM)
-            draw_column(2, "DOSE", DC_DOSE[dc.dose % 3u], "", VAL(2u), dc.dose * 500, ICON_NONE);
+            draw_column(2, "DOSE", DC_DOSE[dc.dose & 3u], "", VAL(2u), dc.dose * 1000 / 3, ICON_NONE);
     } else if (l == LAYER_SCL) {                        /* the page's four (LY_SCL) */
         uint8_t h = ui.home, pg = ui.page;
         ui.home = 0;
