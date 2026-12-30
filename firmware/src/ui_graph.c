@@ -3153,6 +3153,55 @@ static void rack_ruler(void)
  * the PRESETS knob, black keys 9 / 10; grey when muted) and its MUTE (red when muted, blinking while a change waits for
  * the pattern's start); a line under them what the black keys do (1..8 the tracks, the selected lit; 0 %, 100 %, MUTE);
  * at the foot the track's pattern as HOME's rack shows it, the step playing moving (rack_row) */
+static void lc_line(char *b)                           /* the LOOP, else the chord on (b: 24) */
+{
+    b[0] = 0;
+    if (mlp.st == MLP_ARM)
+        str_cpy(b, song.playing ? "REC: PRESS A CHORD" : "REC: PRESS PLAY", 24);
+    else if (mlp.st == MLP_REC || mlp_on()) {
+        uint32_t bar = song.playing && mlp.abs >= mlp.base ? (mlp.abs - mlp.base) / 16u + 1u : 1u;
+        str_cpy(b, mlp.st ? "REC BAR " : "LOOP ", 24);
+        fmt_int(b + str_len(b), (int32_t)bar);
+        if (!mlp.st) {
+            str_cpy(b + str_len(b), "/", 2);
+            fmt_int(b + str_len(b), (int32_t)mlp.bars);
+        }
+    } else if (mlp.bars)
+        str_cpy(b, "LOOP OFF", 24);
+}
+/* EDIT's view: the eight chords as their keys lie, the one on lit, one's own with a dot; over them the set and the LOOP */
+static void draw_chords(uint32_t hh)
+{
+    static uint32_t sg __attribute__((section(".pool")));
+    uint32_t i, sig;
+    char l[24], s[16], nm[8];
+    int32_t ch = ((int32_t)hh - 22) / 2;
+    lc_line(l);
+    str_cpy(s, PR_MOOD[pr.s.mood], sizeof s);
+    str_cpy(s + str_len(s), pr.s.num ? " " : " DICE", 6);
+    if (pr.s.num)
+        fmt_int(s + str_len(s), pr.s.num);
+    sig = str_hash(str_hash(9u + lc.cur, l), s) + (uint32_t)ux.gen * 31u + ms_x.h * 7919u + hh * 131u;
+    for (i = 0; i < LC_N; i++)
+        sig = sig * 33u + (uint32_t)(lc.pad[i].sh + 64) + lc.pad[i].q * 256u + (lc.pad[i].n != 0u) * 8192u;
+    if (!ui.force && sig == sg)
+        return;
+    sg = sig;
+    cv_begin(234, hh, T_BG);
+    cv_oy = 0;
+    cv_text(2, 6 - AF_S_CAP_Y, &AF_S, s, T_MID);
+    cv_text_r(232, 6 - AF_S_CAP_Y, &AF_S, l, mlp.st ? T_REC : T_MID, T_BG);
+    for (i = 0; i < LC_N; i++) {
+        int32_t x = (int32_t)(i & 3u) * 59, y = 18 + (int32_t)(i >> 2) * (ch + 3);
+        uint32_t on = lc.cur == i + 1u;
+        uint16_t bg = on ? T_ACCENT : T_RAISE, ink = on ? T_INK : T_TEXT;
+        cv_rrect(x, y, 57, ch, 4, bg, T_BG);
+        cv_text_in(x, y + CAP_IN(S, ch), 57, &AF_S, pr_name(nm, &lc.pad[i]), ink, bg);
+        if (lc.pad[i].n)
+            cv_rect(x + 50, y + 4, 3, 3, ink);
+    }
+    cv_blit(3, graph_y());
+}
 static void draw_live(void)
 {
     static uint32_t bsig __attribute__((section(".pool"))), ksig __attribute__((section(".pool")));
@@ -3161,13 +3210,29 @@ static void draw_live(void)
     uint32_t blink = pend && ((fm1_ms >> 8) & 1u), i, sig, n = trk_count();
     int32_t y0 = (int32_t)graph_y(), h = (int32_t)graph_h(), bh = h - LV_RH - LV_LH - 5, w = 115, by;
     uint16_t tc = ux.trk[k], bg, ink;
-    char b[16];
+    char b[16], ln[24];
     if (ui.force) {
         lcd_fill(0, y0, 240, h, T_BG);
         for (i = 0; i < NTRK; i++)
             ts.meter[i] = 0;
     }
-    sig = vol + mute * 128u + pend * 256u + blink * 512u + k * 1024u + (lf_arm[k] | lf_run[k] << 2) * 131071u + (uint32_t)bh * 8192u + tc * 2654435761u + ux.gen;
+    if (lc.view) {
+        if (bh < 40) {                                  /* (LARGE's strip: the chords alone) */
+            draw_chords((uint32_t)h);
+            return;
+        }
+        draw_chords((uint32_t)(bh + LV_LH + 3));
+        rack_row(k);
+        return;
+    }
+    if (bh < 40)                                        /* (LARGE's strip: two short boxes, no black keys' line) */
+        bh += LV_LH + 3;
+    lc_line(ln);
+    if (!ln[0] && lc.cur && lc.cur <= LC_N) {
+        str_cpy(ln, "CHORD ", sizeof ln);
+        (void)pr_name(ln + 6, &lc.pad[lc.cur - 1u]);
+    }
+    sig = str_hash(3u, ln) * 31u + vol + mute * 128u + pend * 256u + blink * 512u + k * 1024u + (lf_arm[k] | lf_run[k] << 2) * 131071u + (uint32_t)bh * 8192u + tc * 2654435761u + ux.gen;
     if (ui.force || sig != bsig) {
         bsig = sig;
         cv_begin(234, (uint32_t)bh + 2u, T_BG);
@@ -3175,6 +3240,16 @@ static void draw_live(void)
         bg = mute ? T_SURF : ux_mix(T_SURF, tc, 16);   /* the volume: grey while muted */
         ink = mute ? T_DIM : T_TEXT;
         cv_rrect(0, 0, w, bh, 5, bg, T_BG);
+        if (bh < 40) {
+            str_cpy(b, "VOLUME ", sizeof b);
+            fmt_int(b + 7, (int32_t)vol);
+            cv_text_in(0, CAP_IN(S, bh), w, &AF_S, b, ink, bg);
+            bg = blink ? (mute ? T_SURF : T_REC) : mute ? T_REC : ux_mix(T_SURF, tc, 16);
+            cv_rrect(119, 0, w, bh, 5, bg, T_BG);
+            cv_text_in(119, CAP_IN(S, bh), w, &AF_S, ln[0] ? ln : mute ? "MUTED" : "ON", bg == T_REC ? T_INK : T_TEXT, bg);
+            cv_blit(3, (uint32_t)y0);
+            goto row;
+        }
         cv_text_in(0, 6 - AF_S_CAP_Y, w, &AF_S, "LIVE VOLUME", mute ? T_DIM : T_MID, bg);
         fmt_int(b, (int32_t)vol);
         by = HALF_UP(bh - AF_L_CAP_H) - AF_L_CAP_Y - 2;
@@ -3197,10 +3272,12 @@ static void draw_live(void)
         cv_text_in(119, 6 - AF_S_CAP_Y, w, &AF_S, b, bg == T_REC ? T_INK : tc, bg);
         cv_text_in(119, by, w, &AF_L, mute ? "MUTED" : "ON", ink, bg);
         cv_text_in(119, bh - 12 - AF_S_CAP_Y, w, &AF_S, lf_run[k] ? "FADING" : lf_arm[k] ? "FADE NEXT PHRASE" :
-                   pend ? (mute ? "UNMUTE AT END" : "MUTE AT END") : "",
+                   pend ? (mute ? "UNMUTE AT END" : "MUTE AT END") : ln,
                    ink, bg);
         cv_blit(3, (uint32_t)y0);
     }
+    if (bh < 40)
+        goto row;
     sig = n + k * 16u + mute * 256u + (uint32_t)bh * 4096u + tc * 2654435761u + ux.gen + (lf_arm[k] | lf_run[k] << 2) * 97u;
     if (ui.force || sig != ksig) {                     /* the black keys, left to right: 11 cells */
         static const char *const KL[3] = {"VOL", "FLT", "MUTE"};
@@ -3209,8 +3286,8 @@ static void draw_live(void)
         cv_begin(234, LV_LH, T_BG);
         cv_oy = 0;
         for (i = 0; i < 11u; i++) {
-            x = i < NTRK ? (int32_t)i * 17 : 136 + (int32_t)(i - NTRK) * 33;   /* (the tracks' 17 px, the rest 33) */
-            cw = (i < NTRK ? 17 : 33) - 2;
+            x = i < NTRK ? (int32_t)i * 17 : 136 + (int32_t)(i - NTRK) * 30;   /* (the tracks' 17 px, 30, 30, MUTE 38) */
+            cw = (i < NTRK ? 17 : i == 10u ? 38 : 30) - 2;
             bg = i == k || (i >= NTRK && i < 10u && ((lf_arm[k] | lf_run[k]) >> (i - NTRK) & 1u)) ? tc : i < n ? T_RAISE :
                  i >= NTRK ? (i == 10u && mute ? T_REC : T_RAISE) : T_BG;   /* (Dah: a fade asked or running: lit) */
             ink = bg == tc || bg == T_REC ? T_INK : i < n || i >= NTRK ? T_TEXT : T_DIM;
@@ -3225,101 +3302,8 @@ static void draw_live(void)
         }
         cv_blit(3, (uint32_t)(y0 + bh + 3));
     }
+row:
     rack_row(k);
-}
-/* (Dah) the MASTER on HOME: the root of what the linked tracks hold, large, how many notes and how far they were moved;
- * under it the project's tracks: linked in their colour, not DIM; the one picked ringed; a bar over those holding */
-static void draw_master(void)
-{
-    uint32_t held, r, k, n = trk_count(), cut = ms_cut(), lit, sig, bar, now;
-    const mlp_part_t *mp;
-    int32_t h = (int32_t)graph_h(), p = TR_W / (int32_t)NTRK, w = p - 4, bh = w + 40, y = 30, x;   /* (two canvases: the root, the tracks) */
-    char b[40], c[12];
-    r = ms_root(&held);
-    lit = ms_lit();
-    mp = &mlp.p[mlp_cur()];
-    now = song.playing && mlp_on() && !mlp.re && mlp.abs >= mlp.base && mp->n ? (uint32_t)(mlp_at(mp, mlp.abs - mlp.base) - mp->ev) + 1u : 0u;
-    bar = song.playing && mlp.abs >= mlp.base ? (mlp.abs - mlp.base) / 16u + 1u : 0u;   /* (its LOOP's bar) */
-    sig = 0x4D535452u + r * 31u + held * 131u + cut * 7u + lit * 7919u + ms_cur() * 104729u + n * 13u + (mlp.st * 5u + mp->bars * 17u + now * 7u + (pr.on != 0) * 3u + mlp_cur() * 11u + mlp.off * 23u + bar * 1009u) * 65599u + (uint32_t)ux.gen * 3u;
-    for (k = 0; k < NTRK; k++)
-        sig = sig * 31u + (uint32_t)ms_linked(k) + (uint32_t)(ms_sh[k] + 64) * 4u +
-              2u * (uint32_t)((sus_any(k) || trk[k].nheld) && !sus_is_cut(k)) + 1024u * (uint32_t)ms_fixed(&trk[k]);
-    if (!ui.force && sig == ui.graph_sig)
-        return;
-    ui.graph_sig = sig;
-    cv_begin(240, (uint32_t)(h - bh), T_BG);
-    cv_rrect(3, 0, TR_W, h, 5, T_SURF, T_BG);
-    if (pr.on && !mlp.st) {                             /* its PROGRESSION: the mood and number, the chords, the one now lit */
-        str_cpy(b, !mp->n ? "TURN PRESETS OR DICE" : PR_MOOD[pr.mood], sizeof b);
-        if (mp->n && pr.num) {
-            str_cpy(b + str_len(b), " ", 2);
-            fmt_int(b + str_len(b), pr.num);
-        }
-        if (mp->n && mlp.form)
-            str_cpy(b + str_len(b), mlp_cur() ? "   B" : "   A", 5);
-        if (mp->n && mlp.off)
-            str_cpy(b + str_len(b), "   OFF", 7);
-        else if (mp->n && !song.playing)
-            str_cpy(b + str_len(b), "   PRESS PLAY", 14);
-        cv_text_in(0, 7, 240, &AF_S, b, T_MID, T_SURF);
-        for (k = 0; k < mp->n && k < 8u; k++) {
-            char nm[8];
-            int32_t cx = 8 + (int32_t)(k & 3u) * 57, cy = (mp->n > 4u ? 23 : 34) + (int32_t)(k >> 2) * 25;
-            uint16_t bg = now == k + 1u ? T_ACCENT : T_RAISE;
-            cv_rrect(cx, cy, 53, 22, 4, bg, T_SURF);
-            cv_text_in(cx, cy + CAP_IN(S, 22), 53, &AF_S, pr_name(nm, &mp->ev[k]), now == k + 1u ? T_INK : T_TEXT, bg);
-        }
-        goto tracks;
-    }
-    str_cpy(b, N_NOTE[lit % 12u], sizeof b);
-    cv_text_in(0, 14, 240, &AF_L, b, cut ? T_DIM : T_TEXT, T_SURF);
-    if (mlp.st == MLP_ARM)
-        str_cpy(b, song.playing ? "REC: PRESS A KEY" : "REC: PRESS PLAY", sizeof b);
-    else if (mlp.st == MLP_REC) {
-        str_cpy(b, "REC BAR ", sizeof b);
-        fmt_int(b + 8, (int32_t)(bar ? bar : 1u));
-    } else if (cut)
-        str_cpy(b, "CUT: PRESS A KEY", sizeof b);
-    else if (mp->bars && !mlp.off) {
-        str_cpy(b, "LOOP ", sizeof b);
-        fmt_int(b + 5, (int32_t)(bar ? bar : mp->bars));
-        if (bar) {
-            str_cpy(b + str_len(b), "/", 2);
-            fmt_int(b + str_len(b), (int32_t)mp->bars);
-        } else
-            str_cpy(b + str_len(b), mp->bars > 1u ? " BARS" : " BAR", 6);
-    }
-    else if (!held)
-        str_cpy(b, "NOTHING HELD", sizeof b);
-    else {
-        fmt_int(b, (int32_t)held);
-        str_cpy(b + str_len(b), held > 1u ? " NOTES HELD" : " NOTE HELD", 14);
-    }
-    cv_text_in(0, 52, 240, &AF_S, b, mlp.st ? T_REC : T_MID, T_SURF);
-tracks:
-    cv_blit(0, graph_y());
-    cv_begin(240, (uint32_t)bh, T_BG);
-    cv_rrect(3, -20, TR_W, bh + 20, 5, T_SURF, T_BG);
-    for (k = 0; k < n; k++) {
-        uint32_t on = (uint32_t)ms_linked(k), sel = k == ms_cur(), hd = (sus_any(k) || trk[k].nheld) && !sus_is_cut(k);
-        uint16_t col = on ? ux.trk[k] : T_RAISE;
-        x = 3 + (TR_W - (int32_t)n * p) / 2 + (int32_t)k * p + 2;
-        if (sel)
-            cv_rrect(x - 2, y - 2, w + 4, w + 4, 5, T_TEXT, T_SURF);
-        cv_rrect(x, y, w, w, 4, col, sel ? T_TEXT : T_SURF);
-        c[0] = (char)('1' + k);
-        c[1] = 0;
-        GFX_HOOK_ALIGN(x, y, x + w, y + w, AL_HV, "master track digit centred");
-        cv_text_in(x, y + CAP_IN(S, w), w, &AF_S, c, on ? T_INK : T_MID, col);
-        if (hd)
-            cv_rrect(x + 4, y - 8, w - 8, 3, 1, on ? ux.trk[k] : T_DIM, T_SURF);
-        if (ms_sh[k]) {
-            c[0] = '+';
-            fmt_int(c + (ms_sh[k] > 0), ms_sh[k]);
-            cv_text_in(x - 2, y - 24, w + 4, &AF_S, c, T_MID, T_SURF);
-        }
-    }
-    cv_blit(0, graph_y() + (uint32_t)(h - bh));
 }
 static void draw_home_tracks(void)
 {
@@ -3749,10 +3733,6 @@ static void draw_graph_in(void)
     }
     if (live_on()) {                                 /* (Dah) LIVE */
         draw_live();
-        return;
-    }
-    if (ms_page()) {                                 /* (Dah) the MASTER */
-        draw_master();
         return;
     }
     if (ui.home && home_tracks()) {                  /* MENU > HOME TRACKS (1.3) */

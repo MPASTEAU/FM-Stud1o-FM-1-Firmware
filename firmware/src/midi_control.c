@@ -116,9 +116,11 @@ static void midi_play(track_t *t, uint32_t ch, uint32_t note, uint32_t vel)
         n = 1;
         nn[0] = (uint8_t)note;
     }
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n; i++) {
         if (!midi_note_held(t, nn[i]) && !midi_local_held(t, nn[i]) && !sus_held(trk_index(t), nn[i]))
             input_on(t, nn[i], vel);
+        lc_heard(t, nn[i]);
+    }
     if (n > 1u || nn[0] != note) {
         mchord_t *m = &mchord[f];
         m->ch = (uint8_t)ch;
@@ -148,12 +150,6 @@ static void midi_note_event(uint32_t ch, uint32_t note, uint32_t vel)
 {
     midi_channel_t *c = midi_channel(ch);
     uint32_t id = midi_notes[ch][note] & 0x7Fu;
-    if (vel && kb_master == 2u && ch != 9u && midi_slot(ch) < 0) {   /* (Dah) SEL, the MASTER picked: its keys */
-        if (id)
-            midi_release(ch, note);
-        ms_key(note, 2);
-        return;
-    }
     if (vel) {
         track_t *t = midi_track(ch);
         uint32_t i;

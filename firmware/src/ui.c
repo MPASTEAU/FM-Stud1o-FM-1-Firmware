@@ -572,26 +572,16 @@ static int chain_busy(void) { return chain.running || chain.armed; }
  * following (content px), FOLLOW (playing: the playhead held in the middle; on by default), the frame a section was
  * picked last (its block shown a while, then the playhead again) */
 #define SG_ZOOM0 24u
-static uint8_t ms_sel __attribute__((section(".pool")));   /* (Dah) the MASTER's page: the track picked */
 static uint8_t mx_master;                               /* (Dah) MIXER: the MASTER picked (SELECT past the last track) */
-/* (Dah) the MASTER on HOME: its page, the holds linked to its keys (seq.c ms_*) */
-static int ms_page(void) { return mx_master && ui.home && !live_on() && !ui.menu; }
-static uint32_t ms_cur(void) { return ms_sel < trk_count() ? ms_sel : 0u; }
-static uint32_t ms_cut(void)                            /* a linked track is cut */
-{
-    uint32_t k, c = 0;
-    for (k = 0; k < NTRK; k++)
-        c |= (uint32_t)(ms_linked(k) && sus_is_cut(k));
-    return c;
-}
-static int32_t ms_shift(void) { return ms_now(); }      /* the linked tracks' shift (the first one's) */
+/* (Dah) LIVE, EDIT's view: its CHORDS (seq.c, ms_loop.c lc) */
+static int lc_view(void) { return lc.view && live_on() && !ui.menu; }
 /* the key the chords move in, G_MKEY's or (AUTO) guessed from the linked tracks: a track's SCALE and ROOT, else the seven
- * notes that hold the most of what their patterns and holds play, the home note their tonic. Main loop, the MASTER picked;
+ * notes that hold the most of what their patterns and holds play, the home note their tonic. Main loop (prog.c lc_poll);
  * a guess stays while they are moved */
 static __attribute__((noinline)) void ms_guess(void)
 {
-    uint32_t key = (uint32_t)clamp(song.g[G_MKEY], 0, 36), k, i, j, pcs = 0, best = 0, h = ms_note ? ms_note % 12u : 12u;
-    if (!key && (ms_now() || ms_x.q) && ms_x.mask)
+    uint32_t key = (uint32_t)clamp(song.g[G_MKEY], 0, 36), k, i, j, pcs = 0, best = 0, h = ms_x.h;
+    if (!key && lc.cur && ms_x.mask)
         return;
     for (k = 0; !key && k < NTRK; k++) {
         const track_t *t = &trk[k];
@@ -627,7 +617,7 @@ static __attribute__((noinline)) void ms_guess(void)
     if (key != ms_x.key || !ms_x.mask) {
         ms_x.key = (uint8_t)key;
         ms_x.mask = (uint16_t)ms_mask(key);
-        if (ms_now()) {
+        if (lc.cur) {
             fm1_irq_off();
             ms_req |= MSR_REDO;
             fm1_irq_on();
@@ -1889,7 +1879,7 @@ static void trk_count_changed(void)
 #include "pstore.c"                               /* each track's patterns */
 
 #include "ui_slice.c"                             /* EDIT > SLICES: SLICE's slices by hand (an action page too) */
-#include "prog.c"                                 /* (Dah) the MASTER's PROGRESSIONS */
+#include "prog.c"                                 /* (Dah) LIVE's chords */
 #include "ui_events.c"                            /* SEQ > AUTOMATION: the four HOME knobs' lanes */
 #include "midi_learn.c"                           /* MIDI LEARN (1.5): GLO + D4, a knob, a CC */
 
@@ -1920,6 +1910,15 @@ static void track_delete(uint32_t d)
     ms_reset();
     for (i = 0; i < NELEM(TD_ARR); i++)
         td_move(TD_ARR[i].p + d * TD_ARR[i].n, TD_ARR[i].p + (d + 1u) * TD_ARR[i].n, (n - 1u - d) * TD_ARR[i].n);
+    e = ENG_REG(d);                                     /* (their memory regions with them, PHYS and GRAIN's large ones;
+                                                         * the last, a copy: no engine that needs one) */
+    for (k = d; k + 1u < n; k++)
+        eng_reg[k] = (uint8_t)(ENG_REG(k + 1u) ^ k);
+    eng_reg[n - 1u] = (uint8_t)(e ^ (n - 1u));
+    trk[n - 1u].engine = trk[n - 1u].eng_req = 0;
+    for (i = 0; i < NVOICE; i++)
+        trk[n - 1u].v[i].active = 0;
+    eng_mem_owner[n - 1u] = 0;
     for (k = d; k + 1u < n; k++) {                      /* (moved: silent, the engine's memory as at a switch) */
         for (i = 0; i < NVOICE; i++)
             trk[k].v[i].active = 0;

@@ -649,9 +649,9 @@ static void home_foot(void)
                                      {{KC_FX, "NEXT"}},                          /* .. with a second page */
                                      {{KC_OCTDN, "(HOLD) DEL"}},       /* (Dah) MIXER: OCT- held deletes the (last) track.
                                                          * Never SELECT, ALGORITHM, PRESETS or a knob: the cards say them */
-                                     {{KC_PRESETS, "VOLUME"}, {KC_PLAY, "(HOLD) LIVE"}}};   /* (Dah) LIVE */
-    static const khint_t KM[2][3] = {{{KC_EDIT, "PROG"}, {KC_REC, "LOOP"}, {KC_OCTDN, "CUT"}},
-                                     {{KC_EDIT, "BACK"}, {KC_OCTDN, "SLOW"}, {KC_OCTUP, "FAST"}}};   /* (Dah) the MASTER */
+                                     {{KC_EDIT, "CHORDS"}, {KC_PLAY, "(HOLD) LIVE"}}};   /* (Dah) LIVE */
+    static const khint_t KC_L[2][3] = {{{KC_EDIT, "BACK"}, {KC_REC, "LOOP"}, {KC_PRESETS, "SET"}},
+                                       {{KC_KEYS, "KEEP CHORD"}, {KC_OCTDN, "CLEAR"}, {0, 0}}};   /* (Dah) LIVE's chords; REC held */
     uint32_t hk = live_on() ? 6u : ui.home ? 0u : cur_page()->graph == GR_TRK ? 4u : cur_page()->fam != FAM_FX ? 5u :
                   cur_page()->id[0] == P_FXORD ? 1u : fx_has_next() ? 3u : 2u;
     if (mx_master)
@@ -663,11 +663,12 @@ static void home_foot(void)
         kh[0] = (khint_t){KC_OCTUP, "ADD EFFECT"};
         n = 1u;
         ok = 1u;
-    } else if (ms_page()) {
-        kh[0] = KM[pr.on != 0][0];
-        kh[1] = KM[pr.on != 0][1];
-        kh[2] = KM[pr.on != 0][2];
-        n = 3u;
+    } else if (hk == 6u && ((fm1_in.buttons & lc_rec) || lc.view)) {
+        uint32_t rc = (fm1_in.buttons & lc_rec) != 0u;
+        kh[0] = KC_L[rc][0];
+        kh[1] = KC_L[rc][1];
+        kh[2] = KC_L[rc][2];
+        n = rc ? 2u : 3u;
         ok = 7u;
     } else if (!hk && help && (n = help_parse(help, kh, hp, sizeof hp)) != 0u) {   /* (Dah) HOME entered, HELP ON: its
                                                          * hint a while (the tempo, the MENU), then its keys */
@@ -1659,26 +1660,16 @@ static void draw_columns_in(void)
         draw_column(3, "FOLLOW", hvw.nofollow ? "OFF" : "ON", "", hvw.nofollow ? T_DIM : VAL(3u), -1, ICON_AUTO);
         return;
     }
-    if (ms_page() && pr.on) {                           /* (Dah) its PROGRESSIONS: MOOD FORM DOSE DICE */
-        static const char *const DS[4] = {"SMALL", "MID", "WILD", "PART B"};
-        draw_column(0, "MOOD", PR_MOOD[pr.mood], "", VAL(0u), (int32_t)pr.mood * 1000 / (int32_t)(PR_NMOOD - 1u), ICON_NONE);
-        draw_column(1, "FORM", mlp.off ? "OFF" : MLP_FORM[mlp.form % MLP_NFORM], "", mlp.off ? T_DIM : VAL(1u), mlp.off ? 0 : (int32_t)(mlp.form + 1u) * 1000 / (int32_t)MLP_NFORM, ICON_NONE);
-        draw_column(2, "DOSE", DS[pr.dose & 3u], "", VAL(2u), (int32_t)pr.dose * 1000 / 3, ICON_NONE);
-        draw_column(3, "DICE", pr.hi + 1u < pr.hn ? "OLD" : pr.hi ? "NEW" : "ROLL", "", pr.hi ? VAL(3u) : T_DIM,
+    if (lc_view()) {                                    /* (Dah) LIVE's chords: MOOD DICE KEY FOLLOW */
+        static const char *const KY[3] = {"", "m", "mH"};   /* (C, Cm, C harmonic minor) */
+        uint32_t i = song.sel % NTRK, lk = (uint32_t)ms_linked(i), ky = ms_x.key ? ms_x.key - 1u : 0u;
+        draw_column(0, "MOOD", PR_MOOD[pr.s.mood], "", VAL(0u), (int32_t)pr.s.mood * 1000 / (int32_t)(PR_NMOOD - 1u), ICON_NONE);
+        draw_column(1, "DICE", pr.hi + 1u < pr.hn ? "OLD" : pr.hi ? "NEW" : "ROLL", "", pr.hi ? VAL(1u) : T_DIM,
                     pr.hn > 1u ? (int32_t)pr.hi * 1000 / (int32_t)(pr.hn - 1u) : 0, ICON_NONE);
-        return;
-    }
-    if (ms_page()) {                                    /* (Dah) the MASTER: TRACK LINK KEY HOLDS */
-        uint32_t i = ms_cur(), lk = (uint32_t)ms_linked(i), cut = ms_cut();
-        static const char *const LK[4] = {"OFF", "SHIFT", "BASS", "CHORD"}, *const KY[3] = {"", "m", "mH"};   /* (C, Cm, C harmonic minor) */
-        uint32_t md = lk ? 1u + ms_mode(i) : 0u, ky = ms_x.key ? ms_x.key - 1u : 0u;
-        fmt_int(val, (int32_t)i + 1);
-        draw_column(0, "TRACK", val, "", VAL(0u), (int32_t)(i * 1000u / (trk_count() > 1u ? trk_count() - 1u : 1u)), ICON_NONE);
-        draw_column(1, "LINK", ms_fixed(&trk[i]) ? "--" : LK[md & 3u], "", lk ? VAL(1u) : T_DIM, (int32_t)md * 1000 / 3, ICON_NONE);
         str_cpy(val, N_NOTE[ky % 12u], sizeof val);
         str_cpy(val + str_len(val), KY[ky / 12u % 3u], 3);
         draw_column(2, song.g[G_MKEY] ? "KEY" : "AUTO", val, "", VAL(2u), song.g[G_MKEY] * 1000 / 36, ICON_NONE);
-        draw_column(3, "HOLDS", cut ? "CUT" : "ON", "", cut ? T_DIM : VAL(3u), cut ? 0 : 1000, ICON_NONE);
+        draw_column(3, "FOLLOW", ms_fixed(&trk[i]) ? "--" : lk ? "ON" : "OFF", "", lk ? VAL(3u) : T_DIM, lk ? 1000 : 0, ICON_NONE);
         return;
     }
     if (ui.home) {

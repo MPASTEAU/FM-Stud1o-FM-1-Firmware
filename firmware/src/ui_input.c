@@ -150,6 +150,10 @@ static uint32_t oct_leds(void)
         return (ui.act ? 1u : 0u) | (act_ready() ? OCT_BREATH : 0u);
     if (mom.n && mom_down())                            /* MOMENTARY: OCT+ keeps the changes */
         return (song.octave < 0 ? 1u : 0u) | OCT_BREATH;
+    if (song.grid == 4u) {                              /* (Dah) LIVE: OCT+ its patterns 9 .. 16, OCT- 1 .. 8 */
+        uint8_t nums[PS_NUM];
+        return lc.pg ? 2u : ps_list_all(nums) > LC_N ? OCT_BREATH : 0u;
+    }
     return (song.octave < 0 ? 1u : 0u) | (song.octave > 0 ? 2u : 0u);
 }
 
@@ -255,7 +259,7 @@ static uint32_t play_leds(void)
             }
         m |= hit << k;
     }
-    if (sus_any(trk_index(t)) && !sus_is_cut(trk_index(t))) {   /* (Dah) SUSTAIN: the keys latched, where the MASTER has them */
+    if (sus_any(trk_index(t))) {   /* (Dah) SUSTAIN: the keys latched, where LIVE's chord has them */
         uint8_t sx[MS_TAB], zx[MS_TAB];
         n = ms_keys(t, sx, zx);
         for (k = 0; k < 27u; k++)
@@ -387,7 +391,7 @@ static uint32_t key_leds(uint32_t *br)                 /* (*br: a layer's keys t
 
 /* (Dah) LIVE's keys (live_keys): the black keys of the project's tracks glow, the selected one's lit, the volume's two
  * glow, MUTE breathes while the track is muted and blinks while a change waits for the pattern's start; the white keys
- * the project's patterns (ps_list_all), one a key: they glow, the one playing lit. Lit (the return), *br breathing, *g glowing, *mid the mid level */
+ * the first eight the project's patterns (ps_list_all; OCT+ 9 .. 16), one a key: they glow, the one playing lit; the others the chords. Lit (the return), *br breathing, *g glowing, *mid the mid level */
 static uint32_t lv_half __attribute__((section(".pool")));   /* (Dah) LIVE: the keys half lit (live_leds) */
 static uint8_t live_pat __attribute__((section(".pool")));   /* (Dah) LIVE: the pattern asked, waiting (0 none) */
 static uint32_t live_leds(uint32_t *br, uint32_t *g, uint32_t *mid)
@@ -422,7 +426,10 @@ static uint32_t live_leds(uint32_t *br, uint32_t *g, uint32_t *mid)
             } else {
                 *g |= 1u << k;
             }
-        } else if (p < n) {
+        } else if (p >= LC_N) {                         /* the chords: glowing, the one on lit */
+            m |= (uint32_t)(lc.cur == p - LC_N + 1u) << k;
+            *g |= (uint32_t)(p < 2u * LC_N && lc.pad[p % LC_N].q) << k;
+        } else if ((p += LC_N * lc.pg) < n) {
             m |= (uint32_t)(nums[p] == cur || (nums[p] == live_pat && ((fm1_ms >> 7) & 1u))) << k;   /* (asked: ~4 Hz) */
             *g |= 1u << k;
         }
@@ -475,7 +482,11 @@ static void ui_leds(void)
         led_put(nb, panel.btn[layer_btn()], 1);
     if (ui.menu)                                        /* (Dah) the menu: HOME breathes, as SEQ while its layer is up */
         led_put(nb, panel.btn[B_HOME], 1);
-    led_put(nl, panel.btn[B_REC], song.rec != 0u && ui.layer != LAYER_REC);   /* (its layer: it breathes) */
+    if (live_on()) {                                    /* (Dah) LIVE: its LOOP: armed breathing, on lit; EDIT: the chords */
+        led_put(mlp.st == MLP_ARM ? nb : nl, panel.btn[B_REC], mlp.st || mlp_on());
+        led_put(nl, panel.btn[B_EDIT], lc.view);
+    } else
+        led_put(nl, panel.btn[B_REC], song.rec != 0u && ui.layer != LAYER_REC);   /* (its layer: it breathes) */
     k = oct_leds();
     led_put(nl, panel.btn[B_OCTDN], (int)(k & 1u));
     led_put(nl, panel.btn[B_OCTUP], (int)((k >> 1) & 1u));
@@ -538,19 +549,6 @@ static void ui_leds(void)
         for (c = 0; c < FM1_NCOL; c++)
             nl[c] = nd[c] = nm[c] = nb[c] = nh[c] = 0;
         led_put(nb, panel.btn[B_FX], 1);
-        if (ui.home && mlp.st)
-            led_put(mlp.st == MLP_ARM ? nb : nl, panel.btn[B_REC], 1);
-        if (ui.home && pr.on)
-            led_put(nl, panel.btn[B_EDIT], 1);
-        if (!name_on() && !live_on()) {                 /* its keys: the root lit, breathing while the holds are cut */
-            int32_t kk = (int32_t)ms_lit() - 53 - 12 * song.octave;
-            if (kk >= 0 && kk < 27)
-                led_put(ms_cut() ? nb : nl, 14u + (uint32_t)kk, 1);
-            for (c = 0; c < 27u; c++)
-                led_put(nd, 14u + c, (int32_t)c != kk);
-            led_put(nl, panel.btn[B_OCTDN], song.octave < 0);
-            led_put(nl, panel.btn[B_OCTUP], song.octave > 0);
-        }
     }
     if (song.playing || (seq_counting() && cin_pos < click_beat_len() / 4u))   /* counting in: green on each beat */
         nl[LED_PLAY_GREEN >> 3] |= (uint8_t)(1u << (LED_PLAY_GREEN & 7u));
@@ -602,96 +600,120 @@ static int32_t accel(uint32_t role, int32_t s, int32_t range)
     return s * (int32_t)acc_rate(role, s, range > 64 ? 8u : 4u);   /* (the cap) */
 }
 
-/* (Dah) the MASTER's LOOP (ms_loop.c) to the heap and back: 128 + its FORM (+ 64: OFF), the key, A's bars and changes, B's, then each
- * change's 4 bytes. Main loop */
+/* (Dah) LIVE's chords and their LOOP (ms_loop.c) to the heap and back: MLP_VER, the key, the home note, 1 the LOOP is off,
+ * the set (mood, number, its seed), each chord (its shift + 64, type, notes, voicing), the LOOP's bars and changes, then
+ * each change's 3 bytes. Main loop */
+#define MLP_VER 1u                                      /* (128 ..: the MASTER's progressions, no more: left) */
+#define MLP_HEAD (12u + LC_N * (3u + MS_VN))
 static __attribute__((noinline)) void mlp_store(void)
 {
-    static uint8_t b[6u + 8u * MLP_MAX] XRAM_BSS;
+    static uint8_t b[MLP_HEAD + 3u * MLP_MAX] XRAM_BSS;
     int32_t at;
-    uint32_t i, k, n, say = mlp.dirty;
-    uint8_t *q = b + 6;
+    uint32_t i, j, n, say = mlp.dirty;
+    uint8_t *q = b + 10;
     if (mlp.load) {
         mlp.load = 0;
-        pr.num = pr.hn = pr.hi = pr.spd = 0;
+        memset(&pr, 0, sizeof pr);
         at = ps_find(0, 0);
         n = at < 0 ? 0u : ps_rlen((uint32_t)at);
-        if (n < 10u || n > sizeof b)
+        if (n < MLP_HEAD || n > sizeof b)
             return;
         memcpy(b, ps_heap + at + 4u, n);
-        if ((b[0] & 63u) >= MLP_NFORM || !(b[0] >> 7) || !b[1] || b[1] > 36u || b[2] > MLP_BARS || b[4] > MLP_BARS ||
-            b[3] > MLP_MAX || b[5] > MLP_MAX || !b[2] != !b[3] || !b[4] != !b[5] || n != 6u + 4u * (b[3] + b[5]))
+        i = b[MLP_HEAD - 1u];
+        j = b[MLP_HEAD - 2u];
+        if (b[0] != MLP_VER || !b[1] || b[1] > 36u || b[2] > 11u || b[4] >= PR_NMOOD || b[5] > PR_NB || j > MLP_BARS ||
+            i > MLP_MAX || !i != !j || n != MLP_HEAD + 3u * i)
             return;
+        for (i = 0; i < LC_N; i++, q += 3u + MS_VN)
+            if (!q[1] || q[1] >= CT_N || q[2] > MS_VN || q[0] < 64u - 12u || q[0] > 64u + 12u)
+                return;
+        q = b + 10;
         fm1_irq_off();
-        for (k = 0; k < 2u; k++) {
-            for (i = 0; i < b[3u + 2u * k]; i++, q += 4) {
-                mlp.p[k].ev[i].at = (uint16_t)(q[0] | q[1] << 8);
-                mlp.p[k].ev[i].sh = (int8_t)clamp((int32_t)q[2] - 64, -48, 48);
-                mlp.p[k].ev[i].h = q[3];
-            }
-            mlp.p[k].n = (uint8_t)i;
-            mlp.p[k].bars = b[2u + 2u * k];
-        }
-        mlp.form = b[0] & 63u;
-        mlp.off = b[0] >> 6 & 1u;
         ms_x.key = b[1];
         ms_x.mask = (uint16_t)ms_mask(b[1]);
+        ms_x.h = b[2];
+        mlp.off = b[3] & 1u;
+        pr.s.mood = b[4];
+        pr.s.num = b[5];
+        memcpy(&pr.s.seed, b + 6, 4);
+        for (i = 0; i < LC_N; i++, q += MS_VN) {
+            lc.pad[i].sh = (int8_t)((int32_t)*q++ - 64);
+            lc.pad[i].q = *q++;
+            lc.pad[i].n = *q++;
+            memcpy(lc.pad[i].v, q, MS_VN);
+        }
+        mlp.bars = *q++;
+        mlp.n = *q++;
+        for (i = 0; i < mlp.n; i++, q += 3) {
+            mlp.ev[i].at = (uint16_t)(q[0] | q[1] << 8);
+            mlp.ev[i].p = q[2] > LC_N ? 0u : q[2];
+        }
         fm1_irq_on();
         return;
     }
-    mlp.dirty = 0;
-    if (!(mlp.p[0].bars | mlp.p[1].bars)) {
-        ps_del(0, 0);
+    if (mlp.st == MLP_REC)                              /* (not half of one) */
         return;
-    }
-    b[0] = (uint8_t)(128u + 64u * mlp.off + mlp.form);
+    mlp.dirty = 0;
+    if (!lc.pad[0].q)
+        return;
+    b[0] = MLP_VER;
     b[1] = ms_x.key ? ms_x.key : 1u;
-    for (k = 0; k < 2u; k++) {
-        b[2u + 2u * k] = mlp.p[k].bars;
-        b[3u + 2u * k] = mlp.p[k].bars ? mlp.p[k].n : 0u;
-        for (i = 0; i < b[3u + 2u * k]; i++, q += 4) {
-            q[0] = (uint8_t)mlp.p[k].ev[i].at;
-            q[1] = (uint8_t)(mlp.p[k].ev[i].at >> 8);
-            q[2] = (uint8_t)(mlp.p[k].ev[i].sh + 64);
-            q[3] = mlp.p[k].ev[i].h;
-        }
+    b[2] = ms_x.h;
+    b[3] = mlp.off;
+    b[4] = pr.s.mood;
+    b[5] = pr.s.num;
+    memcpy(b + 6, &pr.s.seed, 4);
+    for (i = 0; i < LC_N; i++, q += MS_VN) {
+        *q++ = (uint8_t)(lc.pad[i].sh + 64);
+        *q++ = lc.pad[i].q;
+        *q++ = lc.pad[i].n;
+        memcpy(q, lc.pad[i].v, MS_VN);
+    }
+    *q++ = mlp.bars;
+    *q++ = mlp.bars ? mlp.n : 0u;
+    for (i = 0; mlp.bars && i < mlp.n; i++) {
+        *q++ = (uint8_t)mlp.ev[i].at;
+        *q++ = (uint8_t)(mlp.ev[i].at >> 8);
+        *q++ = mlp.ev[i].p;
     }
     if (ps_put(0, 0, b, (uint32_t)(q - b)))
         ui_message("MEMORY FULL");
-    else if (say == 2u) {
-        pr.num = 0;
+    else if (say == 2u)
         ui_message("LOOP RECORDED");
-    }
 }
-/* (Dah) the MASTER on HOME: KNOB 1 a track, 2 how it follows the MASTER's keys (OFF SHIFT BASS CHORD), 3 the KEY of CHORD, 4 their HOLDS cut
- * (left) or back (right) */
-static void ms_knob(uint32_t k, int32_t s)
+/* LIVE's REC: tapped, the LOOP (mlp_tap); with a chord's key, the chord held kept there (lc_capture); with OCT-, the LOOP
+ * cleared. Its layer never opens here. Returns the buttons left */
+static uint8_t lc_rs __attribute__((section(".pool")));   /* REC in LIVE: 1 held, 2 used */
+static __attribute__((noinline)) uint32_t lc_rec_input(uint32_t pressed, uint32_t notes)
 {
-    uint32_t i = ms_cur();
-    if (pr.on) {                                        /* (EDIT: the PROGRESSIONS' knobs: MOOD FORM DOSE DICE) */
-        pr_knob(k, s);
-        return;
-    }
-    if (k == 0u)
-        ms_sel = (uint8_t)clamp((int32_t)i + (s > 0 ? 1 : -1), 0, (int32_t)trk_count() - 1);
-    else if (k == 1u) {
-        if (ms_fixed(&trk[i]))
-            ui_message("NO PITCH THERE");
-        else
-        {
-            uint32_t v = trkx[i].rsv & MS_UNLINK ? 0u : 1u + ms_mode(i);
-            v = (uint32_t)clamp((int32_t)v + (s > 0 ? 1 : -1), 0, MSM_N);
+    uint32_t bit = 1u << panel.btn[B_REC], dn = 1u << panel.btn[B_OCTDN], k;
+    if (pressed & bit)
+        lc_rs = 1;
+    if (lc_rs && (fm1_in.buttons & bit)) {
+        for (k = 0; k < 27u; k++)
+            if ((notes >> k & 1u) && !key_black(k) && key_place(k) >= LC_N && key_place(k) < 2u * LC_N) {
+                lc_capture(key_place(k) - LC_N);
+                lc_rs = 2;
+            }
+        if (pressed & dn) {
             fm1_irq_off();
-            trkx[i].rsv = (uint8_t)((trkx[i].rsv & (MS_UNLINK - 1u)) | (v ? (v - 1u) << MS_MODE_S : MS_UNLINK));
-            ms_req |= MSR_REDO;
+            mlp_clear();
             fm1_irq_on();
+            ui_message("LOOP CLEARED");
+            lc_rs = 2;
         }
-    } else if (k == 2u) {
-        song.g[G_MKEY] = (int16_t)clamp(song.g[G_MKEY] + accel(EN_K1 + 2u, s, 36), 0, 36);
-    } else {
-        fm1_irq_off();                                  /* (the audio ISR takes them) */
-        ms_req = (uint8_t)((ms_req & ~(MSR_BACK | MSR_CUT)) | (s > 0 ? MSR_BACK : MSR_CUT));
-        fm1_irq_on();
+        pressed &= ~dn;
+    } else if (lc_rs) {
+        if (lc_rs == 1u) {
+            fm1_irq_off();
+            mlp_tap();
+            fm1_irq_on();
+            ui_message(mlp.st == MLP_ARM ? (song.playing ? "REC: PRESS A CHORD" : "REC: PRESS PLAY") :
+                       mlp.off ? "LOOP OFF" : mlp.bars ? "LOOP ON" : "REC OFF");
+        }
+        lc_rs = 0;
     }
+    return pressed & ~bit;
 }
 /* MIXER page: KNOB 1 LEVEL, 2 PAN, 3 REV send, 4 MUTE of the selected track (right = ON, left = OFF: the
  * track itself is ALGORITHM's, on every page). Pattern length stays on SEQ. */
@@ -763,7 +785,7 @@ static void song_add(void)
 }
 /* (Dah) LIVE's keys (song.grid 4: none sounds; MIDI IN plays on): black keys 1..8 pick tracks 1..8 (the project's), the
  * 9th the selected track's volume to 0 %, the 10th to 100 %, the 11th (the last) its MUTE on or off: at once stopped,
- * playing at its pattern's start (seq.c; pressed again before it: dropped); white key n pattern n of the project's, on
+ * playing at its pattern's start (seq.c; pressed again before it: dropped); white key n (1 .. 8; OCT+ 9 .. 16) pattern n of the project's, on
  * every track at once (not GLO's track by track) */
 static void live_pat_poll(void)                         /* (main loop) it, once the selected track's last step plays */
 {
@@ -805,7 +827,7 @@ static void live_keys(uint32_t notes)
                                                          * playing, at the selected track's pattern end: live_pat_poll;
                                                          * pressed again before it: dropped) */
             uint8_t nums[PS_NUM];
-            if (p >= ps_list_all(nums))
+            if (p >= LC_N || (p += LC_N * lc.pg) >= ps_list_all(nums))   /* (the others: the chords, seq.c lc_key) */
                 continue;
             if (song.playing && !chain_busy())
                 live_pat = live_pat == nums[p] || nums[p] == ps_num(song.sel) ? 0u : nums[p];
@@ -1078,9 +1100,11 @@ static void page_go(int32_t d)
 
 /* the grid's knobs: 1 STEP (the cursor), 2 LANE, 3 HIT and 4 ACC of the lane at the cursor (right on, left off) */
 /* (Dah) a note or a hit placed on SEQ (a grid key's hit, step entry's note, the NOTE or HIT knob): heard once on the
- * selected track as PLAY plays it, stopped or playing (seq.c seq_preview: over the music, as a key). Not a removal */
+ * selected track as PLAY plays it, stopped only: playing, the pattern alone sounds (seq.c seq_preview). Not a removal */
 static void place_heard(uint32_t note, uint32_t vel)
 {
+    if (song.playing || chain_busy() || seq_counting() || transport_req == 1u)
+        return;
     pv_wvel = (uint8_t)vel;
     pv_want = (uint8_t)note;
     pv_req = (uint8_t)(song.sel + 1u);
@@ -1115,7 +1139,7 @@ static void grid_edit(uint32_t slot, int32_t steps)
         grid_hit(TSEL, ui.cursor, ui.lane, steps > 0);
     else
         grid_acc(TSEL, ui.cursor, ui.lane, steps > 0);
-    if (slot >= 2u && steps > 0)                        /* (HIT, ACC on: heard) */
+    if (slot >= 2u && steps > 0)                        /* (HIT, ACC on: heard, stopped) */
         hit_heard(ui.cursor, ui.lane);
 }
 
@@ -1151,7 +1175,7 @@ static void grid_keys(uint32_t pressed)
                         grid_acc(TSEL, i, ui.lane, 1);
                     else
                         grid_hit(TSEL, i, ui.lane, 1);
-                    hit_heard(i, ui.lane);              /* (placed: heard, as PLAY plays it) */
+                    hit_heard(i, ui.lane);              /* (placed: heard, stopped) */
                 }
             }
             cursor_set((int32_t)i);
@@ -2490,33 +2514,19 @@ static void ui_input(void)
     save = btn_hold(&ui.save_t0, B_SAVE, now, !ui.menu && !ui.confirm);   /* (held: no tap) */
     if (((pressed >> panel.btn[B_OCTDN]) & 1u) && ((fm1_in.buttons >> panel.btn[B_SAVE]) & 1u) && ui.confirm)
         ui.save_t0 |= 2u;                               /* (Dah: OCT- cancels the dialog; SAVE let go is no tap then) */
-    {                                                   /* (Dah) the MASTER's keys have their own octave, 0 as it opens */
-        static uint8_t mw;
-        if (mx_master && !mw) {
-            oct_trk[song.sel % NTRK] = (int8_t)song.octave;
-            song.octave = 0;
-            ms_src = 0;
-        } else if (!mx_master && mw)
-            song.octave = oct_trk[song.sel % NTRK];
-        mw = mx_master != 0;
-    }
-    if (mx_master)
-        ms_guess();
     if (mlp.load | mlp.dirty)
         mlp_store();
-    kb_master = (uint8_t)(!mx_master ? 0u : ui.menu || ui.confirm || name_on() || live_on() ? 1u : 2u);   /* (2: its keys
-                                                         * the linked tracks' holds, seq.c ms_key) */
+    lc_rec = live_on() ? 1u << panel.btn[B_REC] : 0u;
+    kb_master = mx_master != 0;                         /* (Dah: the MASTER picked: the keys silent, seq.c) */
     if (mx_master && !ui.menu && !ui.confirm) {         /* .. FX, PLAY and FX's OCT+ OCT- REC only; ALGO leaves it */
         uint32_t ok = 1u << panel.btn[B_FX] | 1u << panel.btn[B_PLAY] | 1u << panel.btn[B_HOME];
-        if (ui.home)
-            ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_REC] | 1u << panel.btn[B_EDIT];
         if (!ui.home && cur_page()->fam == FAM_FX)
             ok |= 1u << panel.btn[B_OCTUP] | 1u << panel.btn[B_OCTDN] | 1u << panel.btn[B_REC];
         if (pressed & ~ok)
             cards_say("MASTER: FX ONLY", "TURN \x02" "ALGORITHM\nFOR A TRACK");
         pressed &= ok;
         notes = 0;
-        if (home == BT_TAP && !ui.home) {               /* (HOME: the MASTER's own page, its keys') */
+        if (home == BT_TAP && !ui.home) {
             go_home();
             live_f = 0;
         }
@@ -2524,31 +2534,15 @@ static void ui_input(void)
         if (ui.rec_t0 && !(ok >> panel.btn[B_REC] & 1u)) ui.rec_t0 |= 2u;
         home = save = BT_NONE;
         if (!(ok >> panel.btn[B_REC] & 1u)) rec = BT_NONE;
-        if (ui.home) {                                  /* (Dah) its LOOP: REC arms, closes; held, clears it */
-            static uint32_t rt;
-            uint32_t dn = (fm1_in.buttons >> panel.btn[B_REC]) & 1u;
-            if ((pressed >> panel.btn[B_REC]) & 1u)
-                rt = fm1_ms | 1u;
-            if (rt && (!dn || (int32_t)(fm1_ms - rt) >= 700)) {
-                fm1_irq_off();
-                if (dn)
-                    mlp_clear(), pr.num = pr.spd = 0;
-                else
-                    mlp_tap();
-                fm1_irq_on();
-                if (dn || mlp.st == MLP_ARM)
-                    ui_message(dn ? "LOOP CLEARED" : song.playing ? "REC: PRESS A KEY" : "REC: PRESS PLAY");
-                rt = 0;
-            }
-            if ((pressed >> panel.btn[B_EDIT]) & 1u) {  /* (EDIT: the PROGRESSIONS' knobs, and back) */
-                pr.on = !pr.on;
-                ui.force = 1;
-            }
-            pressed &= ~(1u << panel.btn[B_REC] | 1u << panel.btn[B_EDIT]);
-            ui.rec_t0 = 0;
-            rec = BT_NONE;
-        }
     }
+    if (live_on() && !mx_master && !ui.menu && !ui.confirm && !ui.lock && !ui.ly) {   /* (Dah) LIVE: REC the chords' */
+        pressed = lc_rec_input(pressed, notes);
+        if (fm1_in.buttons & lc_rec)
+            notes = 0;                                  /* (REC held: no pattern, no track) */
+        ui.rec_t0 = 0;
+        rec = BT_NONE;
+    } else
+        lc_rs = 0;
     layer_lock_input(pressed);                          /* (#83: a button closes a locked layer) */
     layer_arm(pressed, now);
     if (((pressed >> panel.btn[B_REC]) & 1u) && ui.ly == LAYER_REC)
@@ -2558,10 +2552,6 @@ static void ui_input(void)
                   ui.ml.on || ka_chain_page() ||
                   ka.st);                               /* (Dah: the octave, where nothing else takes OCT- / OCT+) */
     oct = oct_taps(pressed, !oct_plain);                /* (on their release; a tap where its press began) */
-    if ((oct & 0x33u) && !(oct & 4u) && ms_page() && pr.on) {                    /* (Dah) the PROGRESSIONS: OCT- slower, OCT+ faster */
-        pr_speed(oct & 0x11u ? -1 : 1);
-        oct = 0;
-    }
     oct = layer_oct(pressed, oct);                      /* (a SET layer's OCT-: its own) */
     layer_masks();                                      /* seq.c: keys pressed with a layer's button are its own */
     lay = layer_held();
@@ -2784,6 +2774,11 @@ static void ui_input(void)
         enc_drop();
         return;
     }
+    if (lytap == LAYER_EDIT && live_on() && !mx_master) {   /* (Dah) LIVE: EDIT its chords, and back */
+        lc.view = (uint8_t)!lc.view;
+        lytap = 0;
+        ui.force = 1;
+    }
     if (lytap)                                          /* a layer's button acts on release (held: the layer; SEQ's */
         layer_tap(lytap);                               /* on every page since 1.2, its tap the SEQ pages) */
     if (home == BT_TAP)                                 /* HOME acts on release: a hold opens the menu */
@@ -2856,7 +2851,10 @@ static void ui_input(void)
         ka_oct(oct | oct >> 4);
     } else if (oct & 0x30u) {                           /* (Dah) the octave, on release (pressed where nothing else
                                                          * takes OCT- / OCT+) */
-        song.octave += oct & 0x10u ? (song.octave > -3 ? -1 : 0) : (song.octave < 3 ? 1 : 0);
+        if (song.grid == 4u)                            /* (LIVE: its patterns' page) */
+            lc.pg = (oct & 0x20u) != 0u;
+        else
+            song.octave += oct & 0x10u ? (song.octave > -3 ? -1 : 0) : (song.octave < 3 ? 1 : 0);
     } else if ((oct & 2u) && fx_on_add() && !ui.confirm) {   /* (Dah) CHAIN on + ADD: which effect (the picker) */
         fxp_cur = 0;
         oct_up_used = 1;                                /* (its release: no octave) */
@@ -2875,6 +2873,8 @@ static void ui_input(void)
     }
     song.grid = (uint8_t)keys_mode();                 /* (seq.c: the keys are the grid's) */
     live_pat_poll();
+    if (song.grid == 4u)
+        lc_poll();
 #if FELUCCA_SLICE
     if (notes && song.grid != 4u && slice_page_on())    /* SLICES: a key picks the slice it plays */
         slice_keys_pick(notes);
@@ -2921,11 +2921,6 @@ static void ui_input(void)
         held = down && (int32_t)(fm1_ms - up_ms) >= 500;   /* (fm1_ms | 1 may be fm1_ms + 1: no wrap) */
         so = (uint8_t)(held && !ui.home && cur_page()->graph == GR_SONG);
         ro = (uint8_t)(held && roll_view_page());
-        if (held && ms_page() && !oct_up_used) {        /* (Dah) the MASTER: OCT+ held, every track back where it was */
-            oct_up_used = 1;
-            ms_req |= MSR_ZERO;
-            ui_message("SHIFT RESET");
-        }
         ho = (uint8_t)(held && home_view_page() && !mx_master);       /* (Dah: HOME's tracks, the same VIEW) */
         if (so | ro | ho)
             oct_up_used = 1;                            /* (the VIEW opened: its release no octave) */
@@ -2935,7 +2930,7 @@ static void ui_input(void)
                      (cur_page()->graph == GR_SONG || cur_page()->graph == GR_TRK || cur_page()->graph == GR_FILE ||
                       cur_page()->graph == GR_EVENTS) &&
                      !((fm1_in.buttons >> panel.btn[B_OCTUP]) & 1u);
-            dn |= ((fm1_in.buttons >> panel.btn[B_OCTDN]) & 1u) && !lay && ui.home && !ui.menu && !ui.confirm &&
+            dn |= ((fm1_in.buttons >> panel.btn[B_OCTDN]) & 1u) && !lay && ui.home && !live_on() && !ui.menu && !ui.confirm &&
                   !((fm1_in.buttons >> panel.btn[B_OCTUP]) & 1u);   /* (HOME too: the track deleted) */
             if (!dn)
                 dn_ms = 0;
@@ -2943,10 +2938,7 @@ static void ui_input(void)
                 dn_ms = fm1_ms | 1u;
             else if (!oct_dn_used && (int32_t)(fm1_ms - dn_ms) >= 500) {
                 oct_dn_used = 1;
-                if (ms_page()) {                        /* (Dah) the MASTER: every track's holds cut */
-                    ms_req |= MSR_CUT_ALL;
-                    ui_message("ALL HOLDS CUT");
-                } else if ((ui.home && !live_on()) || cur_page()->graph == GR_TRK) {   /* (Dah) MIXER, HOME (not LIVE): OCT- held, the track picked
+                if ((ui.home && !live_on()) || cur_page()->graph == GR_TRK) {   /* (Dah) MIXER, HOME (not LIVE): OCT- held, the track picked
                                                          * deleted (asked; any one, the ones after it one down) */
                     if (song.playing || chain_busy()) ui_message("STOP FIRST");
                     else if (trk_count() <= 1u) ui_message("ONE TRACK AT LEAST");
@@ -2987,10 +2979,10 @@ static void ui_input(void)
         chain_seek_req = 0;
     }
     if (!lay && (s = panel_enc(EN_PRESET)) != 0) {
-        if (live_on())
+        if (lc_view())
+            pr_pick(s);                                 /* (Dah) LIVE's chords: another set */
+        else if (live_on())
             live_vol(100 - (int32_t)live_cut[song.sel % NTRK] + accel(EN_PRESET, s, 100));   /* (Dah) LIVE: the volume */
-        else if (ms_page())
-            pr_pick(s);                                 /* (Dah) the MASTER: a PROGRESSION */
         else if (mx_master)
             cards_say("MASTER: FX ONLY", "TURN \x02" "ALGORITHM\nFOR A TRACK");              /* (Dah: no sound to load there) */
         else if (detail_on() && !chain_busy())
@@ -3079,8 +3071,8 @@ static void ui_input(void)
             ui.hot_t = 40;
             continue;
         }
-        if (ms_page()) {
-            ms_knob(k, s);
+        if (lc_view()) {
+            lc_knob(k, s);
             ui.hot_col = (uint8_t)k;
             ui.hot_t = 40;
             continue;

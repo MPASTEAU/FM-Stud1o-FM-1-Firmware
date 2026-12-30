@@ -134,7 +134,7 @@ static void eng_mem_claim(const track_t *t)
         return;
     e = eng_idx(t->engine);
     n = ENGINES[e]->mem;
-    if (!n || eng_mem_owner[p] == e + 1u)
+    if (!n || eng_mem_owner[p] == e + 1u || (n > ENG_MEM_SMALL && ENG_REG(p) >= NPART_BIG))   /* (never past its region) */
         return;
     w = (uint32_t *)ENG_MEM(p);
     for (k = 0; k < (n + 3u) / 4u; k++)

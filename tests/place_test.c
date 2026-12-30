@@ -76,16 +76,15 @@ static int place_drum(void)
     settle();
     bad += check("  ACC held: the hit placed accented sounds at 127", ok);
     menu_put(MI_COUNTIN, 0);                            /* (no count-in: armed) */
-    transport_req = 1;                                  /* playing: over the music */
+    transport_req = 1;                                  /* playing */
     blocks(4); frame();
     ui.lane = DV_SNARE;
     tap_key(key_at(0, 12));
     blocks(2);
-    ok = song.playing && t->step[12].hit == 1u << DV_SNARE && pv_on == 1u && pv_note == DRUM_LANE_NOTE[DV_SNARE] &&
-         sounding(t, DRUM_LANE_NOTE[DV_SNARE]);
+    ok = song.playing && t->step[12].hit == 1u << DV_SNARE && !pv_on && !pv_req;
     transport_req = 2;
     blocks(8); frame();
-    bad += check("  playing: a hit placed sounds at once, over the music", ok);
+    bad += check("  playing: a hit placed is silent, the pattern alone sounds", ok);
     return bad;
 }
 static int place_roll(void)

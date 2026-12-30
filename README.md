@@ -251,7 +251,7 @@ KNOB 1 picks the row, KNOB 2 changes its value. Holding OCT- and OCT+ at power-o
 
 - USB: MIDI (in / out, clock, the editor protocol, updates), **USB audio input** (the master output to the computer,
   stereo 44.1 / 48 kHz) and a **USB serial console**.
-- MASTER page: its keys move the linked tracks (LINK: SHIFT, BASS, or CHORD, voiced to the nearest notes); REC records the changes as a loop; PRESETS and DICE pick, vary or make up chord progressions by mood (EDIT), with a part B.
+- LIVE: the last eight white keys are chords: a key takes the held chords, patterns and basses there at once, the shared notes going on; the same key again: back as written. EDIT shows them: PRESETS picks among 112 sets by mood, DICE makes one up, FOLLOW leaves a track out. REC + a key keeps the chord you hold (or last played) as you voiced it. REC records your changes as a loop, then stops or starts it; REC + OCT- clears it. The first eight are patterns 1 to 8, OCT+ 9 to 16.
 - MIDI IN over USB and TRS: channels 1–8 to tracks 1–8 (or other routings), clock sync, MIDI learn, program change.
 - **Serial console** (any terminal on the FM-1's CDC port, read-only diagnostics): `status` (version, how the second
   core started, …), `prof` (each audio stage's average and worst cost per 2.9 ms block: events, each part's render,

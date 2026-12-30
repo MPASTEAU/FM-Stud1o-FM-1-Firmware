@@ -136,7 +136,7 @@ enum {                          /* global parameters */
 };
 #define G_MCOMP G_DRLVL                  /* (Dah) the MASTER's COMPRESSOR (fx_comp.c), in the ids the GM drums left */
 #define G_MREL G_DRREV
-#define G_MKEY G_SYNC                    /* (Dah) the key the MASTER moves chords in (seq.c ms_mask): 0 AUTO; the id of an old
+#define G_MKEY G_SYNC                    /* (Dah) the key LIVE's chords move in (seq.c ms_mask): 0 AUTO; the id of an old
                                           * placeholder, stored 0 */
 
 /* stored parameters of an older layout -> today's P_* order. A store keeps np = the P_COUNT it was

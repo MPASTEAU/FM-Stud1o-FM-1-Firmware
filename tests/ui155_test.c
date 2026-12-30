@@ -1354,104 +1354,6 @@ static void ms_hit(uint32_t note)
 {
     key_down(ms_down(note)); frame(); key_up(ms_down(note)); frame(); dr_run(4);
 }
-static int master_holds(void)
-{
-    int bad = 0, ok;
-    uint32_t p, h;
-    ui_power_on();
-    ms_reset();
-    song.playing = 0;
-    song.octave = 0;
-    for (p = 0; p < 3u; p++) {
-        track_select(p); song.octave = 0;
-        set_engine(0);
-        TSEL->p[P_VOICE] = V_POLY;
-        TSEL->p[P_AHOLD] = 1;
-        TSEL->p[P_SUS] = 127;
-    }
-    go_home(); frame(); dr_run(8);
-    track_select(0); song.octave = 0; frame(); dr_run(2); ms_hit(60); ms_hit(67);
-    track_select(1); song.octave = 0; frame(); dr_run(2); ms_hit(60); ms_hit(64);
-    track_select(2); song.octave = 0; frame(); dr_run(2); ms_hit(72);
-    trkx[2].rsv |= MS_UNLINK;
-    mx_master = 1; frame(); dr_run(2);
-    ok = ms_page() && ms_root(&h) == 0u && h == 4u && ms_lit() == 60u;
-    ms_hit(65);                                         /* C to F: up 5 */
-    ok &= dr_age(0, 65) && dr_age(0, 72) && dr_age(1, 65) && dr_age(1, 69) && !dr_age(0, 60) && !dr_age(1, 64);
-    ok &= dr_age(2, 72) && ms_shift() == 5 && ms_lit() == 65u && !ms_sh[2];
-    bad += check("MASTER: a key moves the linked tracks' holds by as much, the root lit; the other track left alone", ok);
-    ms_hit(65);                                         /* the key lit: cut */
-    ok = !trk_gates(0) && !trk_gates(1) && trk_gates(2) == 1u && ms_cut() && ms_lit() == 65u;
-    ms_hit(62);                                         /* back, on D */
-    ok &= dr_age(0, 62) && dr_age(0, 69) && dr_age(1, 62) && dr_age(1, 66) && !ms_cut() && ms_shift() == 2;
-    ms_hit(62);
-    ms_hit(62);
-    ok &= trk_gates(0) == 2u && ms_shift() == 2;
-    bad += check("MASTER: the key lit cuts them, a key brings the same chords back from it", ok);
-    btn_down(B_OCTDN); frames(700); btn_up(B_OCTDN); frame(); dr_run(4);
-    ok = !trk_gates(0) && !trk_gates(1) && !trk_gates(2) && !ui.confirm;
-    btn_down(B_OCTUP); frames(700); btn_up(B_OCTUP); frame(); dr_run(4);
-    ok &= !ms_shift() && song.octave == 0;
-    ms_knob(3, 1); dr_run(4);
-    ok &= dr_age(0, 60) && dr_age(0, 67) && dr_age(1, 64) && !trk_gates(2);
-    bad += check("MASTER: OCT- held cuts every track, OCT+ held shift 0; KNOB 4 back", ok);
-    song.g[G_ROUTE] = ROUTE_SEL; dr_run(2);             /* MIDI IN: the nearest octave first, then as played */
-    midi_note_event(0, 43, 100); midi_note_event(0, 43, 0); dr_run(4);
-    ok = ms_shift() == -5 && dr_age(0, 55);
-    midi_note_event(0, 48, 100); midi_note_event(0, 48, 0); dr_run(4);
-    ok &= !ms_shift() && dr_age(0, 60) && !trk_gates(2);
-    bad += check("MASTER: a MIDI keyboard (ROUT SEL) does the same", ok);
-    /* a drone pattern, its own steps left as written */
-    ui_power_on();
-    ms_reset();
-    song.playing = 0;
-    song.octave = 0;
-    track_select(0);
-    set_engine(0); dr_run(8);
-    TSEL->p[P_VOICE] = V_POLY;
-    TSEL->p[P_AHOLD] = 1;
-    TSEL->p[P_SUS] = 127;
-    dr_pat(TSEL, 16, 60, 64);
-    go_home();
-    transport_req = 1;
-    dr_run(700);
-    mx_master = 1; frame();
-    song.octave = 0;
-    ok = ms_lit() == 60u;
-    ms_hit(64);                                         /* C E to E G#: E goes on */
-    ok &= dr_age(0, 64) && dr_age(0, 68) && !dr_age(0, 60) && trk_gates(0) == 2u;
-    p = dr_age(0, 68);
-    dr_run(3000);
-    ok &= dr_age(0, 68) == p && trk_gates(0) == 2u && TSEL->step[0].note[0] == 60u;
-    ms_hit(64); dr_run(3000);
-    ok &= !trk_gates(0);
-    ms_hit(60); dr_run(2);
-    ok &= trk_gates(0) == 2u && dr_age(0, 60);
-    bad += check("MASTER: a drone pattern moved, cut and back in its middle, over the loop; its steps as written", ok);
-    ms_hit(62);
-    mx_master = 0; frame();
-    TSEL->p[P_AHOLD] = 0;
-    memset(TSEL->step, 0, sizeof TSEL->step);
-    dr_run(2800);
-    song.rec = 1;
-    key_down(ms_down(67)); dr_run(300); key_up(ms_down(67)); dr_run(20);
-    song.rec = 0;
-    for (p = 0, h = 0; p < 16u; p++)
-        if (st_kind(&TSEL->step[p]) == ST_NOTE && TSEL->step[p].n)
-            h = TSEL->step[p].note[0];
-    ok = h == 65u;
-    dr_run(2756 - 320);
-    for (p = 0, h = 0; p < 2800u; p++) {
-        dr_run(1);
-        h |= dr_age(0, 67) != 0u;
-    }
-    ok &= h;
-    transport_req = 2; dr_run(8);
-    ms_reset();
-    bad += check("MASTER: a note recorded on a moved track plays back as it was played", ok);
-    return bad;
-}
-
 /* (Dah) a sound changed under notes held: they stop and start again on it (a latch, a key, the pattern's), one let go in
  * between does not; DICE and a preset alike */
 static int sound_again(void)
@@ -1615,359 +1517,365 @@ static int big_two(void)
         ok &= trk[z].engine == ENGI_PHYS && ENG_REG(z) < NPART_BIG && trk[y].engine == g;
     }
     bad += check("PHYS and GRAIN: any two tracks at a time, a third refused, the others play on", ok);
-    ui_power_on();
-    return bad;
-}
-
-/* (Dah) the MASTER's octaves: far up or down, any way there, the home key brings them back to 0; the track's own octave as
- * it was once left */
-static void ms_oct(int32_t o) { while (song.octave != o) press(song.octave < o ? B_OCTUP : B_OCTDN); }
-static int master_oct(void)
-{
-    int bad = 0, ok = 1;
-    static const int8_t O[8] = {1, 2, 1, -1, -2, 0, 2, -2};
-    uint32_t i;
-    ui_power_on();
-    ms_reset();
-    song.playing = 0;
-    track_select(0);
-    set_engine(0); dr_run(20);
-    TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
-    go_home(); frame(); song.octave = -1;
-    ms_hit(48); ms_hit(55);                             /* C G, a track an octave down */
-    mx_master = 1; frame(); frame(); dr_run(2);
-    ok &= song.octave == 0 && ms_lit() == 60u && !ms_shift();
-    for (i = 0; i < 8u; i++) {
-        uint32_t n;
-        ms_oct(O[i]);
-        n = (uint32_t)(64 + 12 * O[i]);
-        ms_hit(n);
-        ok &= ms_shift() == (int32_t)n - 60 && ms_lit() == n && dr_age(0, n - 12u) && trk_gates(0) == 2u;
-        if (i & 1u) {                                   /* home, from there */
-            ms_oct(0);
-            ms_hit(60);
-            ok &= !ms_shift() && dr_age(0, 48) && dr_age(0, 55) && trk_gates(0) == 2u;
+    for (ok = 1, r = 0; r < 64u; r++) {                 /* a track deleted: the large regions go with their tracks */
+        uint32_t x = r % 8u, y = (x + 1u + r / 8u % 7u) % 8u, d = (r * 3u + r / 8u) % 8u, n;
+        ui_power_on(); song.playing = 0; song.ntrk = 8; trk_count_changed();
+        for (p = 0; p < 8u; p++)
+            set_engine_of(&trk[p], p & 1u ? ENGI_DRUM : ENGI_FM6);
+        dr_run(20);
+        set_engine_of(&trk[x], ENGI_PHYS); dr_run(12);
+        set_engine_of(&trk[y], 8); dr_run(12);
+        track_delete(d); dr_run(12);
+        for (a = n = p = 0; p < 8u; p++) {
+            a |= 1u << ENG_REG(p);
+            if (p < 7u && eng_big(trk[p].engine)) { n++; ok &= ENG_REG(p) < NPART_BIG; }
+        }
+        ok &= a == 0xFFu && song.ntrk == 7u && n == 2u - (d == x || d == y);
+        if (d != x) ok &= trk[x - (x > d)].engine == ENGI_PHYS;
+        for (p = 0; p < 7u; p++) {
+            trk[p].p[P_VOICE] = V_POLY; trk[p].peak = 0;
+            trk_note_on(&trk[p], trk[p].engine == ENGI_DRUM ? 36u : 60u, 100); dr_run(200);
+            ok &= trk[p].peak > 100;
         }
     }
-    bad += check("MASTER: a key is always the same shift, up and down the octaves; the home key back to 0", ok);
-    song.g[G_ROUTE] = ROUTE_SEL; dr_run(2);
-    midi_note_event(0, 53, 100); dr_run(2);             /* (MIDI: F, up 5; an octave up and more, then its C) */
-    ok = ms_shift() == 5;
-    midi_note_event(0, 65, 100); dr_run(2);
-    ok &= ms_shift() == 17;
-    midi_note_event(0, 77, 100); dr_run(2);
-    ok &= ms_shift() == 29;
-    midi_note_event(0, 24, 100); dr_run(2);
-    ok &= ms_shift() == -24;
-    midi_note_event(0, 48, 100); dr_run(2);
-    ok &= !ms_shift() && dr_age(0, 48);
-    mx_master = 0; frame(); frame();
-    ok &= song.octave == -1;
-    bad += check("MASTER: MIDI the same; the track's octave as it was, left", ok);
-    ms_reset();
+    bad += check("PHYS and GRAIN: a track deleted, before, after or one of them: their memory with them, all sound", ok);
     ui_power_on();
     return bad;
 }
 
-/* (Dah) how a track follows the MASTER: BASS the lowest note only, CHORD the key's chord, its notes the nearest */
+/* (Dah) a hit placed on the DRUM grid, by a key or the HIT knob: heard stopped, never while it plays */
+static int place_quiet(void)
+{
+    int bad = 0, ok = 1;
+    uint32_t m, w;
+    ui_power_on(); ms_reset(); song.playing = 0;
+    track_select(0); set_engine(ENGI_DRUM); dr_run(8);
+    memset(TSEL->step, 0, sizeof TSEL->step);
+    go_title("STEP"); frame();
+    for (m = 0; m < 2u; m++) {
+        if (m) { transport_req = 1; dr_run(20); frame(); ok &= song.playing; }
+        for (w = 0; w < 2u; w++) {
+            pv_req = pv_want = 0;
+            ui.lane = 2;
+            grid_edit(2, -1); ok &= !pv_req;
+            if (w) grid_edit(2, 1); else grid_keys(1u << 2);
+            ok &= (pv_req != 0) == !m;
+        }
+        pv_req = pv_want = 0;
+    }
+    transport_req = 2; dr_run(8);
+    bad += check("DRUM grid: a hit placed (key, HIT knob) heard stopped, silent while playing", ok);
+    ui_power_on();
+    return bad;
+}
+/* (Dah) LIVE's chords */
 static int ms_is(uint32_t k, uint32_t a, uint32_t b, uint32_t c)
 {
     return dr_age(k, a) && dr_age(k, b) && dr_age(k, c) && trk_gates(k) == 3u;
 }
-static int master_chords(void)
+static uint32_t wk(uint32_t p) { uint32_t k; for (k = 0; k < 27u && (key_black(k) || key_place(k) != p); k++) ; return k; }   /* white key p */
+static void lk(uint32_t p) { key_down(wk(7u + p)); frame(); key_up(wk(7u + p)); frame(); dr_run(4); }   /* chord key 1 .. 8 */
+static void go_live(void) { mx_master = 0; go_home(); live_f = 1; frame(); frame(); dr_run(2); }
+static uint32_t pr_sound(uint32_t k) { uint32_t i, m = 0; for (i = 0; i < 128u; i++) if (sus_held(k, i)) m |= 1u << i % 12u; return m; }
+static void ml_bars(uint32_t n16) { uint32_t a = mlp.abs; while (mlp.abs < a + n16) { dr_run(1); } dr_run(40); frame(); }
+static void lv_pads(const char *c)                      /* these chords on the keys */
+{
+    prog_t g; uint32_t i;
+    pr_parse(c, &g);
+    for (i = 0; i < g.n; i++) { memset(&lc.pad[i], 0, sizeof lc.pad[i]); lc.pad[i].sh = (int8_t)(g.off[i] > 6u ? (int32_t)g.off[i] - 12 : g.off[i]); lc.pad[i].q = g.ty[i]; }
+}
+static void lv_scene(void)                              /* 1 C E G held, 2 a bass C, 3 DRUM, 4 E G held, not following */
+{
+    static const uint8_t N[4][3] = {{60, 64, 67}, {48, 0, 0}, {0, 0, 0}, {64, 67, 0}};
+    uint32_t p, i;
+    ui_power_on(); ms_reset();
+    song.playing = 0;
+    for (p = 0; p < 4u; p++) {
+        track_select(p); song.octave = p == 1u ? -1 : 0;
+        set_engine(p == 2u ? ENGI_DRUM : 0); dr_run(8);
+        trkx[p].rsv &= (uint8_t)~MS_UNLINK;
+        if (p == 2u) continue;
+        TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
+        go_home(); frame();
+        for (i = 0; i < 3u && N[p][i]; i++) ms_hit(N[p][i]);
+    }
+    trkx[3].rsv |= MS_UNLINK;
+    track_select(0); song.octave = 0;
+    go_live();
+}
+static int live_chords(void)
 {
     int bad = 0, ok;
-    uint32_t p, i;
-    static const uint8_t K[][4] = {                     /* the key pressed, C E G there */
-        {62, 62, 65, 69}, {64, 59, 64, 67}, {65, 60, 65, 69}, {67, 59, 62, 67}, {69, 60, 64, 69}, {57, 60, 64, 69},
-        {71, 59, 62, 65}, {70, 58, 65, 62}, {72, 60, 64, 67}, {60, 60, 64, 67}};
-    ui_power_on();
-    ms_reset();
-    song.playing = 0;
-    for (p = 0; p < 3u; p++) {
-        track_select(p); song.octave = 0;
-        set_engine(0);
-        TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
+    uint32_t i, j, x, p, could = 0, kept = 0;
+    lv_scene();
+    ok = ms_x.h == 0u && ms_x.key == 1u && pr.s.mood == 3u && pr.s.num == 1u && !lc.cur;
+    for (i = 0; i < 8u; i++) {
+        ok &= lc.pad[i].q != 0;
+        for (j = 0; j < i; j++) ok &= lc.pad[i].q != lc.pad[j].q || lc.pad[i].sh != lc.pad[j].sh;
     }
-    go_home(); frame(); dr_run(8);
-    for (p = 0; p < 3u; p++) {
-        track_select(p); song.octave = 0; frame(); dr_run(2);
-        ms_hit(60); ms_hit(64); ms_hit(67);
-    }
-    mx_master = 1; frame(); dr_run(2);
-    ok = ms_x.key == 1u;                                /* (C MAJ, guessed) */
-    ms_sel = 1; ms_knob(1, 1); ms_knob(1, 1); dr_run(2);
-    ms_sel = 2; ms_knob(1, 1); dr_run(2);
-    ok &= ms_mode(1) == MSM_CHORD && ms_mode(2) == MSM_BASS && ms_mode(0) == MSM_SHIFT;
-    for (i = 0; i < NELEM(K); i++) {
-        uint32_t n = K[i][0];
-        int32_t b = (int32_t)n;
-        while (b >= 64)
-            b -= 12;
-        ms_hit(n); frame();
-        if (!ms_is(1, K[i][1], K[i][2], K[i][3]) || !ms_is(0, n, n + 4u, n + 7u) || !ms_is(2, (uint32_t)b, 64, 67) || ms_lit() != n) {
-            printf("  key %u: lit %u, track 2:", n, ms_lit());
-            for (p = 0; p < 128u; p++) if (sus_held(1, p)) printf(" %u", p);
-            printf("  track 3:");
-            for (p = 0; p < 128u; p++) if (sus_held(2, p)) printf(" %u", p);
-            printf("\n");
-            ok = 0;
+    ok &= ms_is(0, 60, 64, 67) && dr_age(1, 48) && trk_gates(3) == 2u;
+    bad += check("LIVE: eight chords ready, in the key of what is held; nothing moves by itself", ok);
+    lv_pads("0M 9m 5M 7M 0m 10M 8M 7d");
+    p = dr_age(0, 60);
+    lk(2);                                              /* C to Am: C E go on */
+    ok = ms_is(0, 60, 64, 69) && dr_age(0, 60) == p && dr_age(1, 45) && trk_gates(1) == 1u && lc.cur == 2u;
+    lk(3); ok &= ms_is(0, 60, 65, 69) && dr_age(0, 60) == p && dr_age(1, 53);
+    lk(4); ok &= ms_is(0, 59, 62, 67) && dr_age(1, 43);
+    lk(5); ok &= pr_sound(0) == 0x89u;
+    ok &= dr_age(3, 64) && dr_age(3, 67) && trk_gates(3) == 2u && song.sel == 0u && !trk_gates(2);
+    bad += check("LIVE: a chord's key: the pad its nearest notes, the shared ones not struck again; the bass its root", ok);
+    lk(5); ok = ms_is(0, 60, 64, 67) && dr_age(1, 48) && !lc.cur;
+    lk(3); lk(3); ok &= ms_is(0, 60, 64, 67);
+    bad += check("LIVE: the same key again: back as written", ok);
+    lk(3);
+    btn_down(B_EDIT); frame(); btn_up(B_EDIT); frame();
+    ok = lc_view() && !ui.layer && ui.home;
+    turn(EN_K1 + 3u, -1); frame(); dr_run(4);            /* FOLLOW OFF: track 1 back, the bass stays on F */
+    ok &= ms_is(0, 60, 64, 67) && dr_age(1, 53) && !ms_linked(0);
+    turn(EN_K1 + 3u, 1); frame(); dr_run(4);
+    ok &= ms_is(0, 60, 65, 69) && ms_linked(0);
+    track_select(2); turn(EN_K1 + 3u, 1); frame(); ok &= !ms_linked(2); track_select(0);
+    turn(EN_K1 + 2u, 1); frame(); ok &= song.g[G_MKEY] == 1; song.g[G_MKEY] = 0; frame();
+    bad += check("LIVE: EDIT the chords' view; FOLLOW a track out and in, KEY", ok);
+    /* every set, DICE too */
+    lk(3);
+    ok = 1; pr.s.mood = 0; pr.s.num = 0;
+    for (i = 0; i < PR_NMOOD * PR_NB + 60u; i++) {
+        uint32_t cur = lc.cur, was = pr_sound(0);
+        fm1_ms += 300;
+        if (i < PR_NMOOD * PR_NB) turn(EN_PRESET, 1); else turn(EN_K1 + 1u, 1);
+        frame(); dr_run(2);
+        ok &= pr_sound(0) == was && (!cur || lc.cur == LC_OFFSET);   /* (nothing sounding moves) */
+        for (j = 0; j < 8u; j++) {
+            uint32_t r = (uint32_t)(lc.pad[j].sh + 12) % 12u, q = lc.pad[j].q, pc, now, ag[128];
+            for (x = 0; x < j; x++) ok &= lc.pad[x].q != q || lc.pad[x].sh != lc.pad[j].sh;
+            was = pr_sound(0);
+            for (x = 0; x < 128u; x++) ag[x] = sus_held(0, x) ? dr_age(0, x) : 0u;
+            lc_key(wk(8u + j)); dr_run(1);
+            now = pr_sound(0);
+            pc = pr_pcs(r, q);
+            if (!q || (now & ~pc) || !(now >> r & 1u) || pr_bits(now) != 3u || pr_sound(1) != 1u << r || lc.cur != j + 1u) {
+                printf("  set %u chord %u (%u %u): %03x not in %03x\n", i, j, r, q, now, pc); ok = 0;
+            }
+            could += pr_bits(was & now);
+            for (x = 0; x < 128u; x++) if (ag[x] && sus_held(0, x)) { kept++; ok &= dr_age(0, x) == ag[x]; }
         }
     }
-    bad += check("MASTER: LINK SHIFT BASS CHORD: C E G on every degree, the nearest notes; Bb as it is; back to C", ok);
-    p = dr_age(1, 60);
-    ms_hit(69);
-    ok = dr_age(1, 60) == p;                            /* (C goes on into Am, not struck) */
-    mx_master = 0; track_select(1); song.octave = 0; frame(); dr_run(2);
-    ms_hit(69); dr_run(2);                              /* the A taken out, put back */
-    ok &= !dr_age(1, 69) && !dr_age(1, 57) && trk_gates(1) == 2u;
-    ms_hit(69); dr_run(2);
-    ok &= dr_age(1, 69) && trk_gates(1) == 3u;
-    mx_master = 1; frame(); dr_run(2);
-    ms_hit(60); dr_run(2);
-    ok &= trk_gates(1) == 3u && ms_shift() == 0;
-    ms_sel = 1; ms_hit(65); ms_knob(1, -1); dr_run(2);
-    ok &= ms_mode(1) == MSM_BASS && dr_age(1, 64) && dr_age(1, 67);
-    ms_knob(1, -1); dr_run(2);
-    ok &= trk_gates(1) == 3u && dr_age(1, 65) && dr_age(1, 72);
-    ms_knob(2, 1); frame();
-    ok &= song.g[G_MKEY] > 0 && ms_x.key == (uint32_t)song.g[G_MKEY];
-    song.g[G_MKEY] = 0;
-    bad += check("MASTER: CHORD: a key of the track let go and put back; LINK and KEY turned while moved", ok);
-    /* a pattern: C, then Am: its steps follow, held over the loop */
-    ui_power_on(); ms_reset();
-    song.playing = 0; song.octave = 0;
-    track_select(0); set_engine(0); dr_run(8);
-    TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
-    dr_pat(TSEL, 16, 60, 64);
-    TSEL->step[0].n = 3; TSEL->step[0].note[2] = 67;
-    go_home(); transport_req = 1; dr_run(700);
-    mx_master = 1; song.octave = 0; frame();
-    ms_sel = 0; ms_knob(1, 1); ms_knob(1, 1); dr_run(2);
-    ms_hit(65); dr_run(4);
-    ok = ms_is(0, 60, 65, 69) && ms_lit() == 65u;
-    p = dr_age(0, 65);
-    dr_run(3000);
-    ok &= dr_age(0, 65) == p && ms_is(0, 60, 65, 69) && ms_lit() == 65u && TSEL->step[0].note[1] == 64u;
-    ms_hit(62); dr_run(4);
-    ok &= ms_is(0, 62, 65, 69) && dr_age(0, 65) == p;
-    ms_hit(60); dr_run(4);
-    ok &= ms_is(0, 60, 64, 67);
-    bad += check("MASTER: CHORD: a drone pattern too, round its loop, its steps as written", ok);
-    TSEL->p[P_AHOLD] = 1; TSEL->p[P_AMODE] = 1; dr_run(4);
-    {
-        uint32_t l[64], c;
-        transport_req = 2; dr_run(8);
-        TSEL->nheld = 3; TSEL->held[0] = 60; TSEL->held[1] = 64; TSEL->held[2] = 67;
-        held_key[0][0] = held_key[0][1] = held_key[0][2] = 0;
-        ms_sh[0] = 5; TSEL->p[P_AOCT] = 1;
-        arp_list(TSEL, l, &c);
-        ok = c == 3u && l[0] == 60u && l[1] == 65u && l[2] == 69u;
-        TSEL->nheld = 0;
+    printf("  %u notes shared, %u went on\n", could, kept);
+    ok &= kept * 10u >= could * 8u;
+    bad += check("LIVE: PRESETS' 112 sets and 60 of DICE's: eight different chords, the right notes, those shared go on", ok);
+    {   static lc_pad_t a[8], b[8];
+        memcpy(a, lc.pad, sizeof a); fm1_ms += 300; turn(EN_K1 + 1u, 1); frame(); memcpy(b, lc.pad, sizeof b);
+        ok = memcmp(a, b, sizeof a) != 0;
+        fm1_ms += 300; turn(EN_K1 + 1u, -1); frame(); ok &= !memcmp(a, lc.pad, sizeof a);
+        fm1_ms += 300; turn(EN_K1 + 1u, 1); frame(); ok &= !memcmp(b, lc.pad, sizeof b);
+        for (i = 0; i < 12u; i++) { fm1_ms += 300; turn(EN_K1 + 1u, -1); frame(); }
+        ok &= !pr.hi;
+        turn(EN_K1, pr.s.mood ? -1 : 1); frame(); ok &= pr.s.num == 1u;
     }
-    bad += check("MASTER: CHORD: the ARP's held chord as well", ok);
-    ms_reset();
-    ui_power_on();
+    bad += check("LIVE: DICE left the sets before, right again those after; MOOD", ok);
+    btn_down(B_EDIT); frame(); btn_up(B_EDIT); frame();
+    ok = !lc_view(); i = live_cut[0];
+    turn(EN_PRESET, -1); frame(); ok &= live_cut[0] != i; live_cut[0] = 0;
+    bad += check("LIVE: EDIT back: PRESETS the volume", ok);
     return bad;
 }
-
-/* (Dah) the MASTER's LOOP: recorded, closed on its bar, round, over STOP and PLAY, in the heap and back, cleared */
-static void ml_bars(uint32_t n16) { uint32_t a = mlp.abs; while (mlp.abs < a + n16) { dr_run(1); } dr_run(40); frame(); }
-static int master_loop(void)
+static int live_own(void)
 {
     int bad = 0, ok;
-    uint32_t p, i, a;
+    uint32_t i;
+    static const uint8_t V[4] = {52, 57, 60, 71};        /* Am9 of one's own: E A C B */
+    lv_scene();
+    lv_pads("0M 9m 5M 7M 0m 10M 8M 7d");
+    lk(4);
+    /* a chord played on another track, not held there: the last one played */
+    trk[4].p[P_AHOLD] = 0; if (song.ntrk < 5u) song.ntrk = 5;
+    track_select(4); set_engine(0); dr_run(8); TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 0; TSEL->p[P_AMODE] = 0;
+    go_home(); frame(); song.octave = 0;
+    key_down(ms_down(55)); key_up(ms_down(55)); dr_run(4);
+    for (i = 0; i < 4u; i++) { song.octave = V[i] < 53u ? -1 : 0; dr_run(1); key_down(ms_down(V[i])); }
+    song.octave = 0;
+    for (i = 0; i < 27u; i++) key_up(i);
+    dr_run(4); go_live();
+    btn_down(B_REC); frame(); lk(2); btn_up(B_REC); frame();
+    ok = lc.pad[1].n == 4u && lc.pad[1].sh == -3 && lc.cur == 4u && mlp.st == MLP_OFF && !song.rec && ui.layer != LAYER_REC;
+    lk(2);
+    ok &= dr_age(0, 52) && dr_age(0, 71) && trk_gates(0) == 3u && dr_age(1, 45);   /* (three notes: the lowest, the highest) */
+    if (!ok) { printf("  n %u sh %d q %u:", lc.pad[1].n, lc.pad[1].sh, lc.pad[1].q); for (i = 0; i < 128u; i++) if (sus_held(0, i)) printf(" %u", i); printf(" bass"); for (i = 0; i < 128u; i++) if (sus_held(1, i)) printf(" %u", i); printf("\n"); }
+    bad += check("LIVE: REC + a key keeps the last chord played, as voiced; the others follow its root", ok);
+    lk(2); track_select(0); go_live();                  /* the one held: C E G, an octave apart */
+    ok = ms_is(0, 60, 64, 67);
+    mx_master = 0; go_home(); frame(); song.octave = 0; dr_run(2);
+    ms_hit(64); song.octave = 1; dr_run(1); ms_hit(76); song.octave = 0;   /* C G E' */
+    ok &= ms_is(0, 60, 67, 76);
+    go_live(); btn_down(B_REC); frame(); lk(1); btn_up(B_REC); frame();
+    lk(3); ok &= !ms_is(0, 60, 67, 76); lk(1); ok &= ms_is(0, 60, 67, 76);
+    btn_down(B_EDIT); frame(); btn_up(B_EDIT); frame();
+    turn(EN_PRESET, 1); frame(); turn(EN_PRESET, 1); frame();
+    ok &= lc.pad[0].n == 3u && lc.pad[1].n == 4u && !lc.pad[2].n;
+    lk(3); lk(1); ok &= ms_is(0, 60, 67, 76);
+    btn_down(B_REC); frame(); lk(1); btn_up(B_REC); frame();   /* the same again: the set's */
+    ok &= !lc.pad[0].n && lc.pad[0].q && lc.pad[1].n == 4u;
+    bad += check("LIVE: the chord held kept too, exactly; it stays through the sets; the same again frees the key", ok);
+    ms_reset(); ui_power_on();
+    return bad;
+}
+static int live_midi(void)                              /* a MIDI keyboard plays the lead while the FM-1's keys change the chords */
+{
+    int bad = 0, ok = 1;
+    uint32_t p, h;
+    lv_scene();
+    lv_pads("0M 9m 5M 7M 0m 10M 8M 7d");
+    song.ntrk = 5; track_select(4); set_engine(0); dr_run(8);
+    TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_SUS] = 127;
+    song.g[G_ROUTE] = ROUTE_SEL;
+    for (h = 0; h < 2u; h++) {                          /* its HOLD off, on */
+        TSEL->p[P_AHOLD] = (int16_t)h; TSEL->p[P_AMODE] = 0; dr_run(4);
+        go_live(); lc_go(0, 0); dr_run(4);
+        midi_note_event(0, 76, 100); dr_run(4);
+        p = dr_age(4, 76);
+        ok &= p && trk_gates(4) == 1u && ms_is(0, 60, 64, 67);
+        lk(2);
+        ok &= ms_is(0, 60, 64, 69) && dr_age(1, 45) && lc.cur == 2u;
+        if (!h) ok &= dr_age(4, 76) == p && trk_gates(4) == 1u;   /* (the note held by hand: as it is) */
+        midi_note_event(0, 76, 0); dr_run(4);
+        if (!h) ok &= !trk_gates(4);
+        midi_note_event(0, 79, 100); dr_run(4);         /* a chord on: the key played is the note heard */
+        ok &= dr_age(4, 79) && ms_is(0, 60, 64, 69) && lc.cur == 2u;
+        midi_note_event(0, 79, 0); dr_run(4);
+        if (h) { midi_note_event(0, 79, 100); midi_note_event(0, 79, 0); dr_run(4); ok &= !dr_age(4, 79); }
+    }
+    bad += check("LIVE: a MIDI keyboard plays the track picked, as it is, while the FM-1's keys change the chords", ok);
+    ms_reset(); ui_power_on();
+    return bad;
+}
+static int live_pats(void)                              /* the white keys: patterns 1 .. 8, OCT+ 9 .. 16 */
+{
+    int bad = 0, ok;
+    uint32_t n;
+    uint8_t nums[PS_NUM];
+    ui_power_on(); ms_reset(); song.playing = 0;
+    track_select(0); set_engine(0); dr_run(8);
+    dr_pat(TSEL, 16, 60, 64);
+    for (n = 2; n <= 12u; n++) { ok = !pattern_go_all(n); dr_pat(TSEL, 16, 40 + n, 50 + n); frame(); }
+    n = ps_list_all(nums);
+    go_live();
+    ok = n == 12u && !lc.pg;
+    key_down(wk(2)); frame(); key_up(wk(2)); frame(); ok &= ps_num(0) == 3u;
+    press(B_OCTUP); frame();
+    ok &= lc.pg == 1u && song.octave == 0;
+    key_down(wk(2)); frame(); key_up(wk(2)); frame(); ok &= ps_num(0) == 11u;
+    key_down(wk(6)); frame(); key_up(wk(6)); frame(); ok &= ps_num(0) == 11u;   /* (15: not there) */
+    press(B_OCTDN); frame(); ok &= !lc.pg;
+    key_down(wk(0)); frame(); key_up(wk(0)); frame(); ok &= ps_num(0) == 1u;
+    key_down(wk(9)); frame(); key_up(wk(9)); frame(); ok &= ps_num(0) == 1u && lc.cur == 2u;
+    lk(2);
+    bad += check("LIVE: the left keys patterns 1 .. 8, OCT+ 9 .. 16, OCT- back; the right ones never a pattern", ok);
+    ms_reset(); ui_power_on();
+    return bad;
+}
+static int live_loop(void)
+{
+    int bad = 0, ok;
+    uint32_t p, a, h;
     ui_power_on(); ms_reset();
     song.playing = 0; song.octave = 0;
     track_select(0); set_engine(0); dr_run(8);
     TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
     dr_pat(TSEL, 16, 60, 64);
     TSEL->step[0].n = 3; TSEL->step[0].note[2] = 67;
-    go_home(); mx_master = 1; song.octave = 0; frame();
-    ms_sel = 0; ms_knob(1, 1); ms_knob(1, 1); dr_run(2);
-    btn_down(B_REC); frame(); btn_up(B_REC); frame();
+    go_live(); lv_pads("0M 9m 5M 7M 0m 10M 8M 7d");
+    transport_req = 1; dr_run(700); frame();
+    ok = ms_is(0, 60, 64, 67);
+    p = dr_age(0, 60);
+    dr_run(9000); frame(); ok &= ms_is(0, 60, 64, 67) && dr_age(0, 60) == p && !lc.cur;
+    lk(3); ok &= ms_is(0, 60, 65, 69) && dr_age(0, 60) == p;
+    a = dr_age(0, 65); dr_run(9000); ok &= ms_is(0, 60, 65, 69) && dr_age(0, 65) == a && TSEL->step[0].note[1] == 64u;
+    lk(3); ok &= ms_is(0, 60, 64, 67);
+    bad += check("LIVE: a drone pattern: a chord in its middle, on round its loop, back; playing, none comes by itself", ok);
+    transport_req = 2; dr_run(8);
+    press(B_REC); frame();
     ok = mlp.st == MLP_ARM && !song.rec;
     transport_req = 1; dr_run(700); frame();
     ok &= mlp.st == MLP_REC && ms_is(0, 60, 64, 67);
-    ml_bars(15u - mlp.abs); ms_hit(65);                 /* F, a hair early */
+    ml_bars(15u - mlp.abs); lk(3);                      /* F, a hair early */
     ok &= ms_is(0, 60, 65, 69);
-    ml_bars(32u - mlp.abs); ms_hit(67);                 /* G, a hair late */
+    ml_bars(32u - mlp.abs); lk(4);                      /* G, a hair late */
     ml_bars(47u - mlp.abs);
-    btn_down(B_REC); frame(); btn_up(B_REC); frame();   /* closed: 3 bars */
-    ok &= mlp.st == MLP_OFF && mlp.p[0].bars == 3u && mlp.p[0].n == 3u && !mlp.p[0].ev[0].at && mlp.p[0].ev[1].at == 16u && mlp.p[0].ev[2].at == 32u && !song.rec;
-    if (!ok) { printf("  bars %u n %u st %u:", mlp.p[0].bars, mlp.p[0].n, mlp.st); for (i = 0; i < mlp.p[0].n; i++) printf(" %u:%d", mlp.p[0].ev[i].at, mlp.p[0].ev[i].sh); printf("\n"); }
-    bad += check("MASTER: LOOP: armed, PLAY starts it, keys on the 1/8 nearest, REC closes it on the bar", ok);
+    press(B_REC); frame();                              /* closed: 3 bars */
+    ok &= mlp.st == MLP_OFF && mlp.bars == 3u && mlp.n == 3u && !mlp.ev[0].at && mlp.ev[1].at == 16u && mlp.ev[2].at == 32u && mlp.ev[1].p == 3u && !song.rec;
+    bad += check("LIVE: LOOP: REC arms, PLAY starts it, chords on the 1/8 nearest, REC closes it on the bar", ok);
     while ((mlp.abs - mlp.base) % 48u) dr_run(1);
     dr_run(20);
     ok = ms_is(0, 60, 64, 67);
     a = dr_age(0, 60);
-    ml_bars(16); ok &= ms_is(0, 60, 65, 69) && dr_age(0, 60) == a;
+    ml_bars(16); ok &= ms_is(0, 60, 65, 69) && dr_age(0, 60) == a && lc.cur == 3u;
     ml_bars(16); ok &= ms_is(0, 59, 62, 67);
     ml_bars(16); ok &= ms_is(0, 60, 64, 67);
-    ms_hit(69); ok &= ms_is(0, 60, 64, 69);
-    ml_bars(16); ok &= ms_is(0, 60, 65, 69) && mlp.p[0].n == 3u;
-    bad += check("MASTER: LOOP: round it goes, C F G; the notes in common go on; a key by hand until its next change", ok);
+    lk(2); ok &= ms_is(0, 60, 64, 69) && !mlp_on();     /* a hand on the keys: the LOOP stops */
+    ml_bars(40); ok &= ms_is(0, 60, 64, 69) && lc.cur == 2u;
+    press(B_REC); frame(); ok &= mlp_on();              /* on again, from its start at the bar */
+    ml_bars(8); ok &= ms_is(0, 60, 64, 67) && !lc.cur;
+    ml_bars(16); ok &= ms_is(0, 60, 65, 69);
+    press(B_REC); frame(); dr_run(4); ok &= !mlp_on() && ms_is(0, 60, 64, 67);   /* off: as written */
+    ml_bars(40); ok &= ms_is(0, 60, 64, 67);
+    bad += check("LIVE: LOOP: round it goes; a chord by hand stops it, REC starts it, REC stops it: as written", ok);
     transport_req = 2; dr_run(8); frame();
-    ok = !trk_gates(0) && ps_find(0, 0) >= 0;
-    transport_req = 1; dr_run(20);
-    ok &= ms_is(0, 60, 64, 67);
-    ml_bars(16); ok &= ms_is(0, 60, 65, 69);
+    ok = ps_find(0, 0) >= 0;
+    btn_down(B_REC); frame(); btn_up(B_REC); frame();
+    lc.pad[5].n = 3; lc.pad[5].v[0] = -12; lc.pad[5].v[1] = 3; lc.pad[5].v[2] = 7; mlp.dirty = 1; frame();
+    {
+        static lc_pad_t was[8]; pr_set_id id = pr.s;
+        memcpy(was, lc.pad, sizeof was); p = ms_x.key; h = ms_x.h;
+        ms_reset(); ok &= !mlp.bars && !lc.pad[0].q; frame();
+        ok &= mlp.bars == 3u && mlp.n == 3u && mlp.ev[2].at == 32u && mlp.ev[2].p == 4u && ms_x.key == p && ms_x.h == h && mlp_on() &&
+              !memcmp(was, lc.pad, sizeof was) && !memcmp(&id, &pr.s, sizeof id);
+        {   uint8_t old[14] = {128, 1, 1, 1};           /* (a MASTER progression of before: left, no harm) */
+            old[6] = 0; old[8] = 64; ps_put(0, 0, old, 10); ms_reset(); frame(); frame();
+            ok &= !mlp.bars && lc.pad[0].q && !lc.pad[5].n; }
+    }
+    bad += check("LIVE: the chords and the LOOP kept with the project; an old MASTER progression left out", ok);
+    press(B_REC); frame(); transport_req = 1; dr_run(20); lk(3); ml_bars(17); press(B_REC); frame();
+    ok = mlp.bars == 1u;
+    btn_down(B_REC); frame(); press(B_OCTDN); frame(); btn_up(B_REC); frame();
+    ok &= !mlp.bars && mlp.st == MLP_OFF && ui.layer != LAYER_REC && !lc.pg;
     transport_req = 2; dr_run(8);
-    p = ms_x.key;
-    ms_reset(); ok &= !mlp.p[0].bars; frame();
-    ok &= mlp.p[0].bars == 3u && mlp.p[0].n == 3u && mlp.p[0].ev[2].at == 32u && mlp.p[0].ev[2].sh == 7 && ms_x.key == p;
-    transport_req = 1; dr_run(20);
-    ml_bars(16); ok &= ms_is(0, 60, 65, 69);
-    btn_down(B_REC); frames(900); btn_up(B_REC); frame();
-    ok &= !mlp.p[0].bars && ps_find(0, 0) < 0 && mlp.st == MLP_OFF && ui.layer != LAYER_REC;
+    go_home(); frame(); press(B_REC); frame(); ok &= song.rec != 0u; song.rec = 0;   /* (elsewhere REC is REC) */
     transport_req = 2; dr_run(8);
-    bad += check("MASTER: LOOP: STOP and PLAY start it over, the project keeps it, REC held clears it", ok);
-    ms_reset();
-    ui_power_on();
+    bad += check("LIVE: REC + OCT- clears the LOOP; on HOME REC arms the track as ever", ok);
+    /* recorded on a moved track: as played */
+    ms_reset(); TSEL->p[P_AHOLD] = 0; dr_run(4);
+    memset(TSEL->step, 0, sizeof TSEL->step); TSEL->step[0].note[0] = 60;
+    go_live(); lv_pads("0M 9m 5M 7M 0m 10M 8M 7d");
+    lk(3); go_home(); frame(); song.octave = 0;
+    transport_req = 1; dr_run(900);
+    song.rec = 1;
+    key_down(ms_down(69)); dr_run(300); key_up(ms_down(69)); dr_run(20);
+    song.rec = 0;
+    for (p = 0, h = 0; p < 16u; p++)
+        if (st_kind(&TSEL->step[p]) == ST_NOTE && TSEL->step[p].n) h = TSEL->step[p].note[0];
+    ok = h == 64u;
+    for (p = 0, h = 0; p < 2800u; p++) { dr_run(1); h |= dr_age(0, 69) != 0u; }
+    ok &= h;
+    transport_req = 2; dr_run(8);
+    bad += check("LIVE: a note recorded under a chord plays back as it was played", ok);
+    {
+        uint32_t l[64], c;
+        TSEL->p[P_AHOLD] = 1; TSEL->p[P_AMODE] = 1; dr_run(4);
+        TSEL->nheld = 3; TSEL->held[0] = 60; TSEL->held[1] = 64; TSEL->held[2] = 67;
+        held_key[0][0] = held_key[0][1] = held_key[0][2] = 0;
+        TSEL->p[P_AOCT] = 1;
+        arp_list(TSEL, l, &c);
+        ok = lc.cur == 3u && c == 3u && l[0] == 60u && l[1] == 65u && l[2] == 69u;
+        TSEL->nheld = 0;
+    }
+    bad += check("LIVE: the ARP's held chord as well", ok);
+    ms_reset(); ui_power_on();
     return bad;
 }
 
-/* (Dah) the PROGRESSIONS: the bank, a pad through all of it, DICE, A and B, back, kept */
-static uint32_t pr_sound(uint32_t k) { uint32_t i, m = 0; for (i = 0; i < 128u; i++) if (sus_held(k, i)) m |= 1u << i % 12u; return m; }
-static uint32_t pr_len(const mlp_part_t *p) { return p->n && p->bars && mlp_pos(&p->ev[p->n - 1u]) < p->bars * 16u && !mlp_pos(&p->ev[0]); }
-static int progs(void)
-{
-    int bad = 0, ok = 1;
-    uint32_t i, j, k, a, kept = 0, could = 0, moved = 0, chg = 0, seen[4] = {0};
-    static mlp_part_t was[2];
-    prog_t g, h;
-    for (i = 0; i < PR_NMOOD * PR_NB; i++) {
-        const char *c = PR_BANK[i / PR_NB][i % PR_NB];
-        uint32_t len = 0;
-        for (j = 0; c[j]; j++) {
-            int good = c[j] == ' ' || c[j] == ':' || c[j] == '.' || (c[j] >= '0' && c[j] <= '9');
-            for (k = 1; PR_LET[k]; k++) good |= PR_LET[k] == c[j];
-            ok &= good;
-        }
-        pr_parse(c, &g);
-        for (j = 0; j < g.n; j++) len += g.len[j];
-        ok &= g.n >= 2u && !(len & 1u);
-        for (j = 0; j < i; j++) {
-            pr_parse(PR_BANK[j / PR_NB][j % PR_NB], &h);
-            if (pr_same(&g, &h)) { printf("  twice: %s\n", c); ok = 0; }
-        }
-        if (!(g.n >= 2u) || (len & 1u)) printf("  %s\n", c);
-    }
-    bad += check("PROGRESSIONS: the bank: 112, each read whole, whole bars, none twice", ok);
-    ui_power_on(); ms_reset();
-    song.playing = 0;
-    for (k = 0; k < 2u; k++) {
-        track_select(k); song.octave = 0; set_engine(0); dr_run(8);
-        TSEL->p[P_VOICE] = V_POLY; TSEL->p[P_AHOLD] = 1; TSEL->p[P_SUS] = 127;
-    }
-    go_home(); frame();
-    track_select(0); song.octave = 0; frame(); ms_hit(57); ms_hit(60); ms_hit(64); ms_hit(67);   /* Am7 */
-    track_select(1); song.octave = 0; frame(); ms_hit(57);                      /* a bass */
-    mx_master = 1; frame(); frame(); dr_run(2);
-    ok = 1;
-    for (i = 0; i < PR_NMOOD * PR_NB; i++) {
-        turn(EN_PRESET, 1); frame(); dr_run(2);
-        pr_parse(PR_BANK[i / PR_NB][i % PR_NB], &g);
-        ok &= pr.mood == i / PR_NB && pr.num == i % PR_NB + 1u && mlp.p[0].n == g.n && ms_mode(0) == MSM_CHORD && ms_mode(1) == MSM_SHIFT;
-        for (j = 0; j < g.n; j++) {
-            uint32_t pc = pr_pcs((g.off[j] + 9u) % 12u, g.ty[j]), pre = pr_sound(0), now, ag[128], x;
-            for (x = 0; x < 128u; x++) ag[x] = sus_held(0, x) ? dr_age(0, x) : 0u;
-            mlp_go(&mlp.p[0].ev[j], 32); dr_run(1);
-            now = pr_sound(0);
-            if ((now & ~pc) && g.ty[j] != CT_SUS4 && g.ty[j] != CT_SUS2) {
-                /* (the pad's own seventh on a plain triad: the scale's) */
-                const uint8_t *sc = CT_SC[g.ty[j]];
-                pc |= 1u << (g.off[j] + 9u + sc[6]) % 12u;
-            } else
-                pc |= 1u << (g.off[j] + 9u + CT_SC[g.ty[j]][6]) % 12u;
-            if ((now & ~pc) || !(now & 1u << (g.off[j] + 9u) % 12u)) {
-                printf("  %s chord %u: %03x not in %03x\n", PR_BANK[i / PR_NB][i % PR_NB], j, now, pc);
-                ok = 0;
-            }
-            ok &= dr_age(1, (uint32_t)(57 + mlp.p[0].ev[j].sh)) != 0u;
-            for (x = 0; x < 128u; x++)
-                if (ag[x] && sus_held(0, x)) { moved++; ok &= dr_age(0, x) == ag[x]; }
-            could += pr_bits(pre & now);
-            for (kept += 0, x = 0; x < 128u; x++) kept += ag[x] && sus_held(0, x);
-            chg++;
-        }
-    }
-    printf("  %u changes: %u notes shared, %u went on\n", chg, could, kept);
-    ok &= kept * 10u >= could * 8u;
-    bad += check("PROGRESSIONS: a pad and a bass through all of them: the right notes, those that stay not struck again", ok);
-    /* DICE */
-    ms_reset(); mx_master = 1; frame(); pr.on = 1; pr.dose = 1; pr.hi = pr.hn = 0; pr.mood = 0; pr.num = 1; pr.rnd = 12345;
-    ok = 1;
-    for (i = 0; i < 160u; i++) {
-        pr.dose = (uint8_t)(i & 3u);
-        was[0] = mlp.p[0]; was[1] = mlp.p[1];
-        a = mlp_cur();
-        fm1_ms += 300; ms_knob(3, 1); frame();
-        ok &= pr_len(&mlp.p[0]) && pr.hi == pr.hn - 1u && mlp.p[0].bars <= 64u;
-        pr_from(&mlp.p[a], &g); pr_from(&was[a], &h);
-        for (j = k = 0; j < g.n; j++) k += g.off[j] != h.off[j] || g.ty[j] != h.ty[j];
-        if (pr.dose == 0u && h.n > 1u) { ok &= k == 1u && g.n == h.n; seen[0]++; }
-        else if (pr.dose == 2u) { ok &= !pr_same(&g, &h); seen[2]++; }
-        else if (pr.dose == 3u) { ok &= mlp.form >= 1u && pr_len(&mlp.p[1]) && !memcmp(&was[0], &mlp.p[0], sizeof was[0]); seen[3]++; }
-        if (i == 41u || i == 42u || i == 43u) {         /* back, forward: as they were */
-            static mlp_part_t is[2];
-            is[0] = mlp.p[0]; is[1] = mlp.p[1];
-            fm1_ms += 300; ms_knob(3, -1); frame();
-            ok &= !memcmp(is, is, 1) && mlp.p[0].n == was[0].n && !memcmp(mlp.p[0].ev, was[0].ev, was[0].n * 4u) && mlp.p[1].n == was[1].n;
-            fm1_ms += 300; ms_knob(3, 1); frame();
-            ok &= mlp.p[0].n == is[0].n && !memcmp(mlp.p[0].ev, is[0].ev, is[0].n * 4u) && !memcmp(mlp.p[1].ev, is[1].ev, is[1].n * 4u);
-        }
-    }
-    for (i = 0; i < 12u; i++) { fm1_ms += 300; ms_knob(3, -1); frame(); }
-    ok &= !pr.hi;
-    bad += check("PROGRESSIONS: DICE SMALL one chord, MID WILD a new one, PART B with A as it is; back and forward", ok);
-    for (k = 0; k < 2u; k++) {                          /* (what it makes up, to read) */
-        pr.rnd = 777u + k;
-        for (i = 0; i < 4u; i++) { char nm[8]; mlp_part_t *q = &mlp.p[0]; pr.dose = 2; pr.mood = (uint8_t)(k * 5u); pr.hn = pr.hi = 0; fm1_ms += 300; mlp.form = 0; mlp.fi = 0; ms_knob(3, 1);
-            printf("  %s:", PR_MOOD[pr.mood]); for (j = 0; j < q->n; j++) printf(" %s", pr_name(nm, &q->ev[j]));
-            pr.dose = 3; fm1_ms += 300; ms_knob(3, 1); q = &mlp.p[1]; printf("  | B:"); for (j = 0; j < q->n; j++) printf(" %s", pr_name(nm, &q->ev[j])); printf("\n"); }
-    }
-    /* AABA in time, OCT- slower, kept */
-    pr.mood = 0; pr_load(0, 2); mlp.form = 1; mlp.fi = 0; pr_load(2, 1); mlp.form = 3; mlp.fi = 0; frame();
-    transport_req = 1; dr_run(20);
-    ok = 1;
-    for (i = 0; i < 20u; i++) {                         /* four bars each: A A B A A .. */
-        const mlp_part_t *q = &mlp.p[(i / 4u) % 4u == 2u];
-        ok &= ms_shift() == q->ev[i % 4u].sh && ms_x.q == q->ev[i % 4u].at >> 12 && ms_x.h == 9u;
-        if (!ok) { printf("  bar %u: sh %d not %d q %u h %u fi %u abs %u base %u\n", i, (int)ms_shift(), q->ev[i % 4u].sh, ms_x.q, ms_x.h, mlp.fi, mlp.abs, mlp.base); break; }
-        ml_bars((i + 1u) * 16u - mlp.abs);
-    }
-    transport_req = 2; dr_run(8);
-    press(B_OCTDN); frame();
-    if (!ok) printf("  A\n");
-    ok &= mlp.p[0].bars == 8u && mlp.p[1].bars == 8u && song.octave == 0;
-    if (!ok) printf("  bars %u %u oct %d spd %u\n", mlp.p[0].bars, mlp.p[1].bars, song.octave, pr.spd);
-    press(B_OCTUP); press(B_OCTUP); frame();
-    ok &= mlp.p[0].bars == 4u && mlp.p[1].bars == 4u;
-    was[0] = mlp.p[0]; was[1] = mlp.p[1];
-    ms_reset(); frame();
-    ok &= mlp.form == 3u && !memcmp(was[0].ev, mlp.p[0].ev, 16) && !memcmp(was[1].ev, mlp.p[1].ev, 16) && mlp.p[1].n == 4u && mlp.p[1].bars == 4u;
-    transport_req = 1; dr_run(20);                      /* FORM left of A: OFF, back at 0; kept so; right: on */
-    ml_bars(17);
-    for (i = 0; i < 5u; i++) ms_knob(1, -1);
-    frame(); dr_run(4);
-    ok &= mlp.off && !ms_shift() && !ms_x.q;
-    ml_bars(33); ok &= !ms_shift() && !ms_x.q;
-    transport_req = 2; dr_run(8); ms_reset(); frame();
-    ok &= mlp.off && mlp.p[0].bars == 4u;
-    ms_knob(1, 1); frame(); ok &= !mlp.off;
-    btn_down(B_EDIT); frame(); btn_up(B_EDIT); frame();
-    ok &= !pr.on && ui.home && mx_master;
-    ms_hit(62); ok &= !ms_x.q;
-    bad += check("PROGRESSIONS: AABA in time, OCT- slower, kept with the project; EDIT the other knobs", ok);
-    pr.on = 0; mlp_clear(); frame();
-    ms_reset();
-    ui_power_on();
-    return bad;
-}
-
-/* (Dah) the MASTER's page, LIVE, patterns and transport at random: for the sanitizers (FUZZ=n steps; short in the suite) */
-static int master_fuzz(void)
+/* (Dah) LIVE, its chords, patterns, the MASTER and transport at random: for the sanitizers (FUZZ=n steps; short in the suite) */
+static int live_fuzz(void)
 {
     const char *e = getenv("FUZZ"), *sd = getenv("SEED");
     uint32_t i, k, n = e ? (uint32_t)atoi(e) : 1500u, r = sd ? (uint32_t)atoi(sd) * 7919u + 1u : 99u;
@@ -1983,7 +1891,7 @@ static int master_fuzz(void)
         if (getenv("FUZZV")) { printf("%u %u\n", i, op); fflush(stdout); }
         fm1_ms += RR(300);
         switch (op) {
-        case 0: mx_master = 1; go_home(); break;
+        case 0: if (RR(8)) go_live(); else { mx_master = 1; go_home(); } break;
         case 1: if (!(RR(5))) { mx_master = 0; track_select(RR(8)); go_home(); } break;
         case 2: transport_req = 1; break;
         case 3: if (!(RR(4))) transport_req = 2; break;
@@ -1992,7 +1900,7 @@ static int master_fuzz(void)
         case 8: case 9: case 10: case 11: turn(EN_K1 + RR(4), RR(2) ? 1 : -1); break;
         case 12: press(B_EDIT); break;
         case 13: press(B_REC); break;
-        case 14: if (!(RR(6))) { btn_down(B_REC); frames(800); btn_up(B_REC); } break;
+        case 14: btn_down(B_REC); frame(); if (RR(4)) lk(1u + RR(8)); else press(B_OCTDN); btn_up(B_REC); break;
         case 15: press(RR(2) ? B_OCTDN : B_OCTUP); break;
         case 16: btn_down(RR(2) ? B_OCTDN : B_OCTUP); frames(600); btn_up(B_OCTDN); btn_up(B_OCTUP); break;
         case 17: TSEL->p[P_AMODE] = (int16_t)(RR(3) ? 0 : 1 + RR(4)); break;
@@ -2000,21 +1908,21 @@ static int master_fuzz(void)
         case 19: k = RR(8); trk[k].p[P_AHOLD] ^= 1; break;
         case 20: midi_note_event(RR(8), 30 + RR(60), RR(2) ? 100 : 0); break;
         case 21: k = RR(8); if (k != 3u) dr_pat(&trk[k], 1u + RR(64), 40 + RR(40), 40 + RR(40)); break;
-        case 22: if (!mx_master && !song.playing && !(RR(4))) { mx_master = 1; ms_reset(); } break;
+        case 22: if (!mx_master && !song.playing && !(RR(4))) { go_live(); ms_reset(); } break;
         default: dr_run(200u + RR(900)); break;
         }
         frame(); dr_run(1u + RR(30));
-        if (mlp.p[0].n > MLP_MAX || mlp.p[1].n > MLP_MAX || !mlp.p[0].n != !mlp.p[0].bars || !mlp.p[1].n != !mlp.p[1].bars)
-            if (mlp.st != MLP_REC) { printf("  step %u op %u: parts %u/%u %u/%u\n", i, op, mlp.p[0].n, mlp.p[0].bars, mlp.p[1].n, mlp.p[1].bars); break; }
+        if (mlp.n > MLP_MAX || (mlp.st != MLP_REC && !mlp.n != !mlp.bars) || lc.cur > LC_OFFSET || lc.sh < -12 || lc.sh > 12) {
+            printf("  step %u op %u: n %u bars %u cur %u sh %d\n", i, op, mlp.n, mlp.bars, lc.cur, lc.sh); break; }
     }
-    k = check("MASTER at random: every screen, key and knob; its parts whole", i == n);
+    k = check("LIVE at random: every screen, key and knob; its LOOP whole", i == n);
     mlp_clear(); ms_reset(); ui_power_on();
     return (int)k;
 }
 
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + master_holds() + sound_again() + hold_rec() + big_two() + master_oct() + master_chords() + master_loop() + progs() + master_fuzz();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + sound_again() + hold_rec() + big_two() + place_quiet() + live_chords() + live_own() + live_midi() + live_pats() + live_loop() + live_fuzz();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }
