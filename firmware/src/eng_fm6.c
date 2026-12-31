@@ -286,6 +286,20 @@ static void dl_set_all(uint32_t tr, const uint8_t *b)
     fm6_set_patch(tr, p);
 }
 
+/* (Dah) .. every layer set from s (DS_NSET x DS_NF). Main loop */
+static void ds_set_all(uint32_t tr, const uint8_t *s)
+{
+    uint8_t p[FP_SIZE + 1u];
+    uint32_t k, f;
+    tr %= NTRK;
+    memcpy(p, fm6_patch[tr], FP_SIZE + 1u);
+    dl_fill(tr, p);
+    for (k = 0; k < DS_NSET; k++)
+        for (f = 0; f < DS_NF; f++)
+            p[DS_AT[k][f]] = s[k * DS_NF + f] > DS_MAX[f] ? DS_MAX[f] : s[k * DS_NF + f];
+    fm6_set_patch(tr, p);
+}
+
 /* .. layer set k's value f = v (drum_voice.c DS_*). Main loop */
 static void ds_set(uint32_t tr, uint32_t k, uint32_t f, uint32_t v)
 {

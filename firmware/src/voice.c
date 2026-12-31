@@ -529,6 +529,8 @@ static void trk_all_off(track_t *t)
  * snd_cut), the ISR fades the voices over XF_BLOCKS on the old sound and says so (snd_cap), the sound changes, then
  * (snd_back) the notes still held start again on it: no value jumps under a sounding voice (a click) */
 static volatile uint8_t snd_trk __attribute__((section(".pool"))), snd_cap __attribute__((section(".pool")));
+static volatile uint8_t lvl_own __attribute__((section(".pool")));   /* (Dah) track + 1 the main loop plays to itself
+                                                         * (snd_level.c): the ISR leaves its voices alone */
 static uint8_t snd_n __attribute__((section(".pool"))), snd_note[8] __attribute__((section(".pool"))),
                snd_vel __attribute__((section(".pool")));
 static int snd_held(const track_t *t, uint32_t note);  /* seq.c: a key, a latch, MIDI IN or the pattern holds it */
@@ -555,6 +557,8 @@ static __attribute__((noinline)) void snd_take(track_t *t)
 static void engine_block(track_t *t)
 {
     uint32_t i, any = 0, me = (uint32_t)(t - trk) + 1u;
+    if (lvl_own == me)
+        return;
     if (snd_trk == me) {
         if (snd_cap != me)
             snd_take(t);

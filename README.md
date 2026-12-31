@@ -251,6 +251,8 @@ KNOB 1 picks the row, KNOB 2 changes its value. Holding OCT- and OCT+ at power-o
 
 - USB: MIDI (in / out, clock, the editor protocol, updates), **USB audio input** (the master output to the computer,
   stereo 44.1 / 48 kHz) and a **USB serial console**.
+- Sounds at one loudness: a sound loaded (a preset, a user preset, INIT, DICE) is measured silently and given its own gain, LEVEL and the sends untouched; DICE rolls again when a sound comes out too weak. Sounds already in a project stay as they are.
+- DICE on a DRUM track rolls a whole kit of one character among twelve (deep, dry, dusty, hard, synthetic..), each lane a piece of its own kind, some layered from scratch, the lanes evened out. STYLE: ANY, DEEP, TIGHT, LO-FI, ACOUSTIC, HARD, SYNTH.
 - LIVE: the last eight white keys are chords: a key takes the held chords, patterns and basses there at once, the shared notes going on; the same key again: back as written. EDIT shows them: PRESETS picks among 112 sets by mood, DICE makes one up, FOLLOW leaves a track out. REC + a key keeps the chord you hold (or last played) as you voiced it. REC records your changes as a loop, then stops or starts it; REC + OCT- clears it. The first eight are patterns 1 to 8, OCT+ 9 to 16.
 - MIDI IN over USB and TRS: channels 1–8 to tracks 1–8 (or other routings), clock sync, MIDI learn, program change.
 - **Serial console** (any terminal on the FM-1's CDC port, read-only diagnostics): `status` (version, how the second

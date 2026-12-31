@@ -1720,6 +1720,107 @@ static int live_own(void)
     ms_reset(); ui_power_on();
     return bad;
 }
+/* the sounds at one loudness (snd_level.c), DICE's sounds all heard, its kits each lane of its own kind */
+static int even_sounds(void)
+{
+    int bad = 0, ok = 1, und = 1;
+    uint32_t e, k, i, n = 0, weak = 0, p;
+    int32_t pk, u, lo = 999, hi = 0;
+    int16_t was[P_COUNT];
+    static uint8_t pat[FP_SIZE + 1u], old[FP_SIZE + 1u];
+    ui_power_on(); song.playing = 0; track_select(0);
+    apply_preset(3);
+    bad += check("SOUND: no trim of its own before (as every project stored)", !TSEL->p[P_TRIM] && trk_lvl(TSEL) == LEVEL_Q12[TSEL->p[P_LEVEL] & 127]);
+    snd_norm = 1;
+    for (p = 0; p < NENG_SHOWN; p++) {
+        e = eng_vis(p);
+        if (e == ENGI_DRUM)
+            continue;
+        set_engine(e); dr_run(8);
+        for (k = 0; k < ENGINES[e]->npresets; k++) {
+            int16_t lv = TSEL->p[P_LEVEL], atk;
+            if (preset_orig(ENGINES[e], k) != k)
+                continue;
+            apply_preset(k); dr_run(8);
+            atk = TSEL->p[P_ATK];
+            ok &= TSEL->p[P_LEVEL] == lv && atk == ENGINES[e]->presets[k].env[0] && !lvl_own && !snd_trk && !TSEL->xf_on;
+            if (lv_open(TSEL)) {
+                pk = 0; u = lv_note(TSEL, trk_vmode(TSEL) == V_POLY ? 48u : 43u, &pk);
+                ins_rest(TSEL); u += lv_note(TSEL, trk_vmode(TSEL) == V_POLY ? 64u : 60u, &pk);
+                lv_close(TSEL);
+                u = u / 2 + TSEL->p[P_TRIM]; n++;
+                if (TSEL->p[P_TRIM] < 63 && !TSEL->p[P_CHOR]) { lo = u < lo ? u : lo; hi = u > hi ? u : hi; }
+            } else ok = 0;
+            dr_run(4);
+        }
+    }
+    printf("  %u presets, dry ones %.1f dB apart\n", n, (double)(hi - lo) * 15 / 64);
+    bad += check("SOUND: every preset's loudness evened, LEVEL ATK and the rest as they were", ok && n > 60 && hi - lo <= 30);
+    /* held under a load: plays on; another track untouched */
+    ok = 1;
+    set_engine(0); go_home(); frame(); dr_run(20);
+    trk[1].p[P_LEVEL] = 100; trk_note_on(&trk[1], 60, 100);
+    key_down(ms_down(60)); dr_run(20);
+    for (k = 0; k < 6u; k++) { apply_preset(k); ok &= trk_gates(1) == 1u; dr_run(12); ok &= trk_gates(0) == 1u; }
+    key_up(ms_down(60)); dr_run(4); ok &= !trk_gates(0); trk_note_off(&trk[1], 60); dr_run(400);
+    bad += check("SOUND: measured under a held note: it plays on after, the other tracks as they are", ok);
+    ok = 1;
+    for (k = 0; k < 13u * 14u; k++) {                   /* DICE: heard, undone to the bit */
+        e = eng_vis(k % 13u);
+        if (e == ENGI_DRUM) continue;
+        if (TSEL->eng_req != e) { set_engine(e); dr_run(8); }
+        memcpy(was, TSEL->p, sizeof was);
+        dc.dose = 2; dc.style = (uint8_t)(k / 13u % DC_NSTYLE); dc.ok = 0; fm1_ms += 1000;
+        dc_knob(1); pv_req = 0; dr_run(8);
+        if (lv_open(TSEL)) {
+            pk = 0; u = lv_note(TSEL, trk_vmode(TSEL) == V_POLY ? 48u : 43u, &pk);
+            ins_rest(TSEL); u += lv_note(TSEL, trk_vmode(TSEL) == V_POLY ? 64u : 60u, &pk);
+            lv_close(TSEL);
+            weak += u / 2 + TSEL->p[P_TRIM] < LV_TARGET - 50;
+        }
+        fm1_ms += 1000; dc_knob(-1); pv_req = 0;
+        und &= !memcmp(was, TSEL->p, sizeof was);
+        dr_run(4);
+    }
+    printf("  weak: %u\n", weak);
+    bad += check("DICE: none silent, its undo exact, the trim too", und && weak <= 3u);
+    set_engine(ENGI_DRUM); dr_run(8);
+    for (ok = und = 1, n = 0, k = 0; k < 40u * DD_NSTYLE; k++) {
+        uint32_t c0 = dd_char, l, same = 0;
+        uint8_t v0[8];
+        memcpy(was, TSEL->p, sizeof was);
+        memcpy(old, fm6_patch[0], sizeof old);
+        for (l = 0; l < 8u; l++) v0[l] = (uint8_t)dl_get(0, l, DL_VOICE);
+        dc.style = (uint8_t)(k % DD_NSTYLE); dc.ok = 0; fm1_ms += 1000;
+        dc_knob(1); pv_req = 0; dr_run(4);
+        memcpy(pat, fm6_patch[0], sizeof pat);
+        for (l = 0; l < 8u; l++) {
+            uint32_t v = dl_get(0, l, DL_VOICE), r = dl_role(v), st = dl_get(0, l, DL_STACK);
+            int32_t sy = dl_syn(v);
+            static const uint8_t SET[8] = {0, 1, 2, 3, 3, 4, 4, 4};
+            ok &= v && (sy >= 0 ? sy == SET[l] : r < DVT_COUNT ? DV_TYPE_LANE[r] == l : (r & 7u) == l);
+            ok &= !st || (l == DV_SNARE && st == DV_CLAP + 1u);
+            same += v == v0[l];
+        }
+        ok &= dd_char && ((DD_SC[dc.style] >> (dd_char - 1u)) & 1u) && (dd_char != c0 || !(DD_SC[dc.style] & (DD_SC[dc.style] - 1u)));
+        n += same;
+        if (k % 5u == 0u) {
+            fm1_ms += 1000; dc_knob(-1); pv_req = 0;
+            if (k > 5u) und &= !memcmp(old, fm6_patch[0], sizeof old);
+            for (l = 0; l < 8u; l++) und &= dl_get(0, l, DL_VOICE) == v0[l];
+            und &= !memcmp(was, TSEL->p, sizeof was);
+            fm1_ms += 1000; dc_knob(1); pv_req = 0;
+            und &= !memcmp(pat, fm6_patch[0], sizeof pat);
+            dr_run(4);
+        }
+    }
+    printf("  pieces the same as before: %.1f of 8\n", (double)n / (40.0 * DD_NSTYLE));
+    bad += check("DICE on DRUM: each lane its own kind, another character each time", ok && n < 40u * DD_NSTYLE * 3u);
+    bad += check("DICE on DRUM: left the kit before (lanes, layers, levels), right the roll again", und);
+    snd_norm = 0;
+    ui_power_on();
+    return bad;
+}
 static int live_midi(void)                              /* a MIDI keyboard plays the lead while the FM-1's keys change the chords */
 {
     int bad = 0, ok = 1;
@@ -1879,7 +1980,7 @@ static int live_fuzz(void)
 {
     const char *e = getenv("FUZZ"), *sd = getenv("SEED");
     uint32_t i, k, n = e ? (uint32_t)atoi(e) : 1500u, r = sd ? (uint32_t)atoi(sd) * 7919u + 1u : 99u;
-    ui_power_on(); ms_reset(); song.playing = 0; song.ntrk = 8;
+    ui_power_on(); ms_reset(); song.playing = 0; song.ntrk = 8; snd_norm = 1;   /* (as the device: sounds measured) */
 #define RR(m) ((r = r * 1664525u + 1013904223u) >> 8) % (m)
     for (k = 0; k < 8u; k++) {
         track_select(k); song.octave = 0; set_engine(k == 3u ? ENGI_DRUM : k == 5u ? ENGI_FM6 : 0); dr_run(4);
@@ -1922,7 +2023,7 @@ static int live_fuzz(void)
 
 int main(void)
 {
-    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + sound_again() + hold_rec() + big_two() + place_quiet() + live_chords() + live_own() + live_midi() + live_pats() + live_loop() + live_fuzz();
+    int bad = pan_range() + select_page() + oct_press() + project_erase_ui() + clean_init() + oct_layers() + menus_alike() + rec_keeps() + chord_inside() + file_page() + del_track_hold() + rec_rows() + song_grid() + save_hold() + fine_len() + sustain() + drone() + sound_again() + hold_rec() + big_two() + place_quiet() + live_chords() + live_own() + even_sounds() + live_midi() + live_pats() + live_loop() + live_fuzz();
     printf("%s\n", bad ? "1.5.5 UI TEST FAILED" : "1.5.5 ui tests passed");
     return bad != 0;
 }

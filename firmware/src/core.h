@@ -107,6 +107,8 @@ enum {                          /* per-track parameters */
     P_E0, P_E1, P_E2, P_E3, P_E4, P_E5, P_E6, P_E7,
     P_COUNT
 };
+#define P_TRIM P_M4AMT                   /* (Dah) the sound's own gain (snd_level.c: 15 / 64 dB a unit), in a byte of the
+                                         * removed matrix: 0 in every sound before it */
 #define P_DKREL P_ED_FX                  /* DUCK's release in the byte P_ED_FX kept (nothing read it) */
 
 /* (Dah) state in the RAM the RAM-run debug kept (app.ld XRAM, under 8 KB; zeroed at boot) */

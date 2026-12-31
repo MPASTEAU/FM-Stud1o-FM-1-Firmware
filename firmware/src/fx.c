@@ -330,6 +330,10 @@ static int32_t trk_lvl(const track_t *t)
 {
     uint32_t k = (uint32_t)(t - trk) % NTRK;
     int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127], v = 100 - (int32_t)live_cut[k];
+    if (t->p[P_TRIM]) {                                 /* (Dah) the sound's own (snd_level.c) */
+        lvl = (lvl * eq_gain_q12(clamp(t->p[P_TRIM], -64, 63))) >> 12;
+        lvl = lvl > 24000 ? 24000 : lvl;                /* (gain12: 32 bits for eleven full voices) */
+    }
     v -= (v * lf_vc[k]) >> 7;
     return v >= 100 ? lvl : (lvl * ((v * v * 26844) >> 16)) >> 12;   /* (v * v Q12: 100 % 4096, no division) */
 }
@@ -1460,6 +1464,10 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
     int32_t *b = SM(b);
     uint32_t i, k = (uint32_t)(t - trk) % NTRK, sil = trk_silenced(t);
     uint32_t nr;
+    if (lvl_own == k + 1u) {                            /* (Dah: the main loop measures its sound: snd_level.c) */
+        slicer_track(t, 0, n);
+        return;
+    }
     if (sil && !pf.mg[k]) {
         trk_off(t, n);                                  /* (off, faded out: nothing of it) */
         return;

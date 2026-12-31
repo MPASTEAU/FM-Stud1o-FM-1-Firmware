@@ -1370,6 +1370,7 @@ static void snd_back(track_t *t)
     if (snd_trk == trk_index(t) + 1u)
         snd_trk = 0;
 }
+#include "snd_level.c"
 static void load_begin(track_t *t, uint32_t what)
 {
     uint32_t i = trk_index(t);
@@ -1389,6 +1390,8 @@ static void load_end(track_t *t)
 {
     if (--load_depth)
         return;
+    if ((load_mo & 1u) && !lvl_skip)
+        (void)snd_level(t);                       /* (Dah) as loud as the others: its trim */
     if (load_mo & 1u) {                           /* a sound load: the motion on the common parameters stays */
         (void)motion_sound_loaded(t, load_from, t->eng_req);
         motion_wait(t, 0);
